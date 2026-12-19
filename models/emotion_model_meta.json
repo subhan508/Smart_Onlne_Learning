@@ -1,0 +1,33 @@
+{
+  "model_name": "SE-ResNet v2-B (z-score, w^0.45)",
+  "classes": [
+    "Happy",
+    "Sad",
+    "Neutral",
+    "Confused",
+    "Bored",
+    "Focused"
+  ],
+  "input_size": 64,
+  "pre_clahe_size": 96,
+  "channels": 1,
+  "normalization": "zscore",
+  "clahe": {
+    "clip_limit": 1.5,
+    "tile_grid_size": [
+      8,
+      8
+    ]
+  },
+  "val_macro_f1": 0.645,
+  "test_orig_accuracy": 0.7854,
+  "test_orig_macro_f1": 0.6103,
+  "recommended_val_multipliers": [
+    1.25,
+    1.25,
+    1.0,
+    1.0,
+    1.5,
+    1.0
+  ]
+}

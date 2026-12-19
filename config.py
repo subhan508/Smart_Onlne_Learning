@@ -109,9 +109,9 @@ class Config:
     # Allowed file extensions for uploads
     ALLOWED_EXTENSIONS = {'pdf', 'doc', 'docx', 'ppt', 'pptx', 'txt', 'png', 'jpg', 'jpeg', 'gif', 'mp4', 'webm'}
 
-    # Emotion model path — defaults to scikit-learn pipeline (.joblib)
+    # Emotion model path — defaults to improved SE-ResNet ONNX model (OpenCV DNN)
     MODEL_PATH = os.environ.get('MODEL_PATH', os.path.join(
-        os.path.dirname(os.path.abspath(__file__)), 'models', 'emotion_model.joblib'
+        os.path.dirname(os.path.abspath(__file__)), 'models', 'emotion_model.onnx'
     ))
 
     # Secure Demo Mode (Temporary OTP bypass for designated demo account only)

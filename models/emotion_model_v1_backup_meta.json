@@ -1,0 +1,26 @@
+{
+  "model_name": "Compact SE-ResNet (64x64)",
+  "classes": [
+    "Happy",
+    "Sad",
+    "Neutral",
+    "Confused",
+    "Bored",
+    "Focused"
+  ],
+  "input_size": 64,
+  "pre_clahe_size": 96,
+  "channels": 1,
+  "normalization": "minus1_to_1",
+  "clahe": {
+    "clip_limit": 1.5,
+    "tile_grid_size": [
+      8,
+      8
+    ]
+  },
+  "test_accuracy": 0.7514,
+  "test_macro_f1": 0.5891,
+  "val_macro_f1": 0.6537,
+  "num_params": 2802902
+}

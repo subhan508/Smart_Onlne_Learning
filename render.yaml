@@ -20,7 +20,7 @@ services:
           name: smartlearn-db
           property: connectionString
       - key: MODEL_PATH
-        value: models/emotion_model.joblib
+        value: models/emotion_model.onnx
       - key: MAIL_SERVER
         value: smtp.gmail.com
       - key: MAIL_PORT

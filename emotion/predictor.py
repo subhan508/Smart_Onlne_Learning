@@ -4,9 +4,10 @@ Emotion Prediction Module
 Loads a trained model and predicts emotions from preprocessed face images.
 
 Supports:
-    1. Scikit-learn pipeline (.joblib file) — Multi-region HOG + MLP with probability calibration.
-    2. Full TensorFlow/Keras model (.h5 file) — if TensorFlow is installed.
-    3. Fallback heuristic prediction — if no model is available (dev/demo).
+    1. ONNX CNN model (.onnx file) — Compact SE-ResNet via OpenCV DNN (zero heavy deps).
+    2. Scikit-learn pipeline (.joblib file) — Legacy fallback (Multi-region HOG + MLP).
+    3. Full TensorFlow/Keras model (.h5 file) — if TensorFlow is installed.
+    4. Fallback heuristic prediction — if no model is available (dev/demo).
 
 Includes:
     - Temporal Probability Smoothing (EMA): Prevents frame-to-frame emotion jittering/flicker.
@@ -70,10 +71,15 @@ class EmotionPredictor:
 
     def __init__(self, model_path=None):
         self.model = None
+        self.onnx_net = None
+        self.onnx_meta = None
+        self.onnx_classes = list(PROJECT_LABELS)
+        self.onnx_input_size = 64
+        self.onnx_channels = 1
         self.sklearn_pipeline = None
         self.sklearn_classes = None
         self.model_loaded = False
-        self.model_type = None  # 'sklearn', 'keras', or None
+        self.model_type = None  # 'onnx', 'sklearn', 'keras', or None
         self.model_path = model_path
         self.expected_features = 1684
 
@@ -82,20 +88,47 @@ class EmotionPredictor:
         self.smoothing_alpha = 0.35      # 35% current frame, 65% history for smooth transitions
         self.hysteresis_margin = 0.08    # New emotion needs 8% margin over current dominant to switch
 
-        # Derive possible paths for both model types
+        # Derive possible paths for all supported model types
+        onnx_path = None
         joblib_path = None
         h5_path = None
 
         if model_path:
             base, ext = os.path.splitext(model_path)
+            onnx_path = base + '.onnx'
             joblib_path = base + '.joblib'
             h5_path = base + '.h5'
-            if ext == '.joblib':
+            if ext == '.onnx':
+                onnx_path = model_path
+            elif ext == '.joblib':
                 joblib_path = model_path
             elif ext == '.h5':
                 h5_path = model_path
 
-        # --- Try scikit-learn .joblib first ---
+        # --- Try ONNX model via OpenCV DNN first (production default) ---
+        if onnx_path and os.path.exists(onnx_path):
+            try:
+                import json
+                self.onnx_net = cv2.dnn.readNetFromONNX(onnx_path)
+                meta_path = os.path.splitext(onnx_path)[0] + '_meta.json'
+                if os.path.exists(meta_path):
+                    with open(meta_path, 'r') as fh:
+                        self.onnx_meta = json.load(fh)
+                    self.onnx_classes = list(self.onnx_meta.get('classes', PROJECT_LABELS))
+                    self.onnx_input_size = int(self.onnx_meta.get('input_size', 64))
+                    self.onnx_channels = int(self.onnx_meta.get('channels', 1))
+                self.model_loaded = True
+                self.model_type = 'onnx'
+                print(
+                    f'[EmotionPredictor] ONNX model loaded from {onnx_path} '
+                    f'(input: {self.onnx_channels}x{self.onnx_input_size}x{self.onnx_input_size}, '
+                    f'classes: {len(self.onnx_classes)})'
+                )
+                return
+            except Exception as e:
+                print(f'[EmotionPredictor] Failed to load ONNX model: {e}')
+
+        # --- Try scikit-learn .joblib (legacy fallback) ---
         if joblib_path and os.path.exists(joblib_path):
             try:
                 import joblib
@@ -138,13 +171,14 @@ class EmotionPredictor:
 
         print('[EmotionPredictor] No model file found. Using fallback prediction mode.')
 
-    def predict(self, preprocessed_face, student_id=None):
+    def predict(self, preprocessed_face, student_id=None, raw_face=None):
         """
         Predict emotion from preprocessed face with temporal smoothing.
 
         Args:
             preprocessed_face: (1, 48, 48, 1) normalized numpy array.
             student_id: Optional ID of the student session for temporal continuity.
+            raw_face: Optional higher-resolution cropped face array for ONNX inference.
 
         Returns:
             dict with:
@@ -154,11 +188,13 @@ class EmotionPredictor:
                 'raw_predictions': Instant frame probability distribution.
                 'is_fallback': Boolean flag.
         """
-        if preprocessed_face is None:
+        if preprocessed_face is None and raw_face is None:
             return self._empty_prediction()
 
         # 1. Obtain raw single-frame probability scores
-        if self.model_loaded and self.model_type == 'sklearn':
+        if self.model_loaded and self.model_type == 'onnx':
+            raw_scores = self._onnx_raw_predict(preprocessed_face, raw_face=raw_face)
+        elif self.model_loaded and self.model_type == 'sklearn':
             raw_scores = self._sklearn_raw_predict(preprocessed_face)
         elif self.model_loaded and self.model_type == 'keras':
             raw_scores = self._keras_raw_predict(preprocessed_face)
@@ -227,6 +263,73 @@ class EmotionPredictor:
             )},
             'is_fallback': False
         }
+
+    def _onnx_raw_predict(self, preprocessed_face, raw_face=None):
+        """Predict raw probabilities using the OpenCV DNN ONNX engine."""
+        try:
+            # Prefer full-resolution raw cropped face when available for sharper inference
+            if raw_face is not None and raw_face.size > 0:
+                if raw_face.ndim == 3:
+                    gray = cv2.cvtColor(raw_face, cv2.COLOR_BGR2GRAY)
+                else:
+                    gray = raw_face
+            else:
+                h, w = preprocessed_face.shape[1], preprocessed_face.shape[2]
+                gray = (np.clip(preprocessed_face.reshape(h, w), 0.0, 1.0) * 255.0).astype(np.uint8)
+
+            # Match exact training preprocessing order: resize(pre_clahe_size) -> CLAHE -> resize(input_size)
+            meta = self.onnx_meta or {}
+            sz = self.onnx_input_size
+            pre_clahe_size = int(meta.get('pre_clahe_size', 96))
+            clahe_cfg = meta.get('clahe', {'clip_limit': 1.5, 'tile_grid_size': [8, 8]})
+
+            if clahe_cfg:
+                interp1 = cv2.INTER_AREA if max(gray.shape[:2]) > pre_clahe_size else cv2.INTER_CUBIC
+                stage1 = cv2.resize(gray, (pre_clahe_size, pre_clahe_size), interpolation=interp1)
+                clip = float(clahe_cfg.get('clip_limit', 1.5))
+                grid = tuple(int(v) for v in clahe_cfg.get('tile_grid_size', [8, 8]))
+                stage1 = cv2.createCLAHE(clipLimit=clip, tileGridSize=grid).apply(stage1)
+                if pre_clahe_size != sz:
+                    interp2 = cv2.INTER_AREA if pre_clahe_size > sz else cv2.INTER_CUBIC
+                    resized = cv2.resize(stage1, (sz, sz), interpolation=interp2)
+                else:
+                    resized = stage1
+            else:
+                interp = cv2.INTER_AREA if max(gray.shape[:2]) > sz else cv2.INTER_CUBIC
+                resized = cv2.resize(gray, (sz, sz), interpolation=interp)
+
+            # Normalize matching exact training preprocessing contract from *_meta.json
+            norm_mode = str(meta.get('normalization', 'minus1_to_1'))
+            if norm_mode == 'zscore':
+                xf = resized.astype(np.float32)
+                mean = float(xf.mean())
+                std = float(xf.std())
+                z = (xf - mean) / (std + 1e-5)
+                x = np.clip(z, -3.0, 3.0) * (1.0 / 3.0)
+            else:
+                x = resized.astype(np.float32) * (1.0 / 127.5) - 1.0
+
+            if self.onnx_channels == 3:
+                blob = np.stack([x, x, x], axis=0)[np.newaxis, :, :, :]
+            else:
+                blob = x[np.newaxis, np.newaxis, :, :]
+
+            self.onnx_net.setInput(blob.astype(np.float32))
+            logits = self.onnx_net.forward().reshape(-1).astype(np.float64)
+
+            # Numerically stable softmax
+            logits -= np.max(logits)
+            exp_vals = np.exp(logits)
+            probs = exp_vals / np.sum(exp_vals)
+
+            scores = {label: 0.0 for label in PROJECT_LABELS}
+            for cls_name, prob in zip(self.onnx_classes, probs):
+                if cls_name in scores:
+                    scores[cls_name] = float(prob)
+            return scores
+        except Exception as e:
+            print(f'[EmotionPredictor] ONNX prediction error: {e}')
+            return None
 
     def _sklearn_raw_predict(self, preprocessed_face):
         """Predict raw probabilities using scikit-learn pipeline."""

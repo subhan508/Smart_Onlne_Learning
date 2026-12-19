@@ -10,6 +10,8 @@ htmlcov/
 # Virtual Environments
 venv/
 .venv/
+.venv_ml/
+.venv_smartlearn/
 env/
 ENV/
 env.bak/
@@ -52,6 +54,8 @@ Thumbs.db
 fer2013.csv
 *.tar.gz
 *.zip
+data/processed/*.npz
+data/processed/manifest.csv
 
 # IDE & Editor Files
 .vscode/

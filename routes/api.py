@@ -99,7 +99,7 @@ def detect_emotion():
 
         # 4. Predict emotion (with temporal smoothing per student session)
         predictor = _get_predictor()
-        prediction = predictor.predict(preprocessed, student_id=current_user.id)
+        prediction = predictor.predict(preprocessed, student_id=current_user.id, raw_face=result['face'])
 
         # 5. Get recent emotions for trend analysis
         recent = query_db('''
