@@ -74,7 +74,8 @@ class Config:
     DATABASE_URL = os.environ.get('DATABASE_URL')
     SQLALCHEMY_TRACK_MODIFICATIONS = False
 
-    # Resend Email API Configuration (HTTPS - required for Render / cloud deployments)
+    # Email Delivery Configuration (SMTP primary, Resend HTTPS API fallback)
+    EMAIL_TRANSPORT_ORDER = os.environ.get('EMAIL_TRANSPORT_ORDER', 'smtp,resend').strip()
     RESEND_API_KEY = os.environ.get('RESEND_API_KEY', '').strip()
     EMAIL_FROM = (
         os.environ.get('EMAIL_FROM', '').strip()
@@ -84,19 +85,30 @@ class Config:
     ).strip('\'"')
     RESEND_FROM_EMAIL = EMAIL_FROM
 
-    # Legacy Mail / SMTP Settings (Optional fallback)
-    MAIL_SERVER = os.environ.get('MAIL_SERVER', 'smtp.gmail.com')
-    MAIL_PORT = int(os.environ.get('MAIL_PORT', 587))
-    MAIL_USE_TLS = os.environ.get('MAIL_USE_TLS', 'true').lower() in ('true', '1', 'yes')
-    MAIL_USE_SSL = os.environ.get('MAIL_USE_SSL', 'false').lower() in ('true', '1', 'yes')
-    MAIL_USERNAME = os.environ.get('MAIL_USERNAME', '')
-    MAIL_PASSWORD = os.environ.get('MAIL_PASSWORD', '')
-    MAIL_DEFAULT_SENDER = os.environ.get('MAIL_DEFAULT_SENDER', 'noreply@smartlearn.com')
+    # SMTP Settings (supports both SMTP_* and MAIL_* variable names, e.g. Brevo)
+    SMTP_HOST = (os.environ.get('SMTP_HOST') or os.environ.get('MAIL_SERVER') or '').strip()
+    SMTP_PORT = int(os.environ.get('SMTP_PORT') or os.environ.get('MAIL_PORT') or 587)
+    SMTP_USE_TLS = (os.environ.get('SMTP_USE_TLS') or os.environ.get('MAIL_USE_TLS') or 'true').lower() in ('true', '1', 'yes')
+    SMTP_USE_SSL = (os.environ.get('SMTP_USE_SSL') or os.environ.get('MAIL_USE_SSL') or 'false').lower() in ('true', '1', 'yes')
+    SMTP_USERNAME = (os.environ.get('SMTP_USERNAME') or os.environ.get('MAIL_USERNAME') or '').strip()
+    SMTP_PASSWORD = os.environ.get('SMTP_PASSWORD') or os.environ.get('MAIL_PASSWORD') or ''
+    SMTP_TIMEOUT = int(os.environ.get('SMTP_TIMEOUT', 8))
 
-    # OTP Configuration
-    OTP_EXPIRY_MINUTES = int(os.environ.get('OTP_EXPIRY_MINUTES', 10))
+    # Backward-compatible MAIL_* aliases
+    MAIL_SERVER = SMTP_HOST
+    MAIL_PORT = SMTP_PORT
+    MAIL_USE_TLS = SMTP_USE_TLS
+    MAIL_USE_SSL = SMTP_USE_SSL
+    MAIL_USERNAME = SMTP_USERNAME
+    MAIL_PASSWORD = SMTP_PASSWORD
+    MAIL_DEFAULT_SENDER = os.environ.get('MAIL_DEFAULT_SENDER', EMAIL_FROM).strip('\'"')
+
+    # OTP & Password Reset Configuration (safe defaults; admin-configurable bounds enforced)
+    OTP_EXPIRY_MINUTES = int(os.environ.get('OTP_EXPIRY_MINUTES', 5))
     OTP_COOLDOWN_SECONDS = int(os.environ.get('OTP_COOLDOWN_SECONDS', 60))
     OTP_MAX_ATTEMPTS = int(os.environ.get('OTP_MAX_ATTEMPTS', 5))
+    RESET_TOKEN_EXPIRY_MINUTES = int(os.environ.get('RESET_TOKEN_EXPIRY_MINUTES', 15))
+    RATE_LIMIT_ENABLED = os.environ.get('RATE_LIMIT_ENABLED', 'true').lower() in ('true', '1', 'yes')
 
     # Upload folder for teacher-uploaded files
     UPLOAD_FOLDER = os.environ.get('UPLOAD_FOLDER', os.path.join(

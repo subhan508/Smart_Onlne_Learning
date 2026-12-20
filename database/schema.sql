@@ -13,6 +13,11 @@ CREATE TABLE IF NOT EXISTS users (
     status TEXT NOT NULL DEFAULT 'approved' CHECK (status IN ('unverified', 'pending_approval', 'approved', 'rejected', 'suspended')),
     rejection_reason TEXT DEFAULT NULL,
     is_active INTEGER NOT NULL DEFAULT 1,
+    email_verified INTEGER NOT NULL DEFAULT 1,
+    email_verified_at TIMESTAMP DEFAULT NULL,
+    session_version INTEGER NOT NULL DEFAULT 0,
+    pending_email TEXT DEFAULT NULL,
+    email_notifications_enabled INTEGER NOT NULL DEFAULT 1,
     profile_image TEXT DEFAULT NULL,
     streak_days INTEGER NOT NULL DEFAULT 0,
     last_active_date DATE DEFAULT NULL,
@@ -26,7 +31,7 @@ CREATE TABLE IF NOT EXISTS email_otps (
     user_id INTEGER,
     email TEXT NOT NULL,
     otp_code_hash TEXT NOT NULL,
-    otp_type TEXT NOT NULL CHECK (otp_type IN ('registration', 'password_reset')),
+    otp_type TEXT NOT NULL CHECK (otp_type IN ('registration', 'password_reset', 'email_change')),
     expires_at TIMESTAMP NOT NULL,
     attempts INTEGER NOT NULL DEFAULT 0,
     max_attempts INTEGER NOT NULL DEFAULT 5,
@@ -221,10 +226,34 @@ CREATE TABLE IF NOT EXISTS certificates (
     UNIQUE (student_id, course_id)
 );
 
+-- Password reset tokens table (stores SHA-256 hashes only)
+CREATE TABLE IF NOT EXISTS password_reset_tokens (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL,
+    token_hash TEXT NOT NULL UNIQUE,
+    expires_at TIMESTAMP NOT NULL,
+    is_used INTEGER NOT NULL DEFAULT 0,
+    ip_address TEXT DEFAULT NULL,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    used_at TIMESTAMP DEFAULT NULL,
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+);
+
+-- System settings table (non-secret runtime authentication settings)
+CREATE TABLE IF NOT EXISTS system_settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL,
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_by INTEGER DEFAULT NULL,
+    FOREIGN KEY (updated_by) REFERENCES users(id) ON DELETE SET NULL
+);
+
 -- Create indexes for frequently queried columns
 CREATE INDEX IF NOT EXISTS idx_users_email ON users(email);
 CREATE INDEX IF NOT EXISTS idx_users_status ON users(status);
+CREATE INDEX IF NOT EXISTS idx_users_email_verified ON users(email_verified);
 CREATE INDEX IF NOT EXISTS idx_email_otps_email ON email_otps(email);
+CREATE INDEX IF NOT EXISTS idx_password_reset_tokens_user ON password_reset_tokens(user_id);
 CREATE INDEX IF NOT EXISTS idx_emotion_logs_student ON emotion_logs(student_id);
 CREATE INDEX IF NOT EXISTS idx_emotion_logs_timestamp ON emotion_logs(timestamp);
 CREATE INDEX IF NOT EXISTS idx_quiz_attempts_student ON quiz_attempts(student_id);

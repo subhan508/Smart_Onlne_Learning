@@ -1,0 +1,261 @@
+{% extends "base.html" %}
+{% block title %}Account Settings{% endblock %}
+
+{% block content %}
+<div class="container py-3" style="max-width: 960px;">
+    <div class="dashboard-header fade-in mb-4">
+        <h1><i class="bi bi-gear-fill me-2" style="color: var(--accent);"></i>Account Settings</h1>
+        <p class="subtitle">Manage your profile, password, email address, notification preferences, and active sessions.</p>
+    </div>
+
+    <div class="row g-4">
+        <!-- Section navigation -->
+        <div class="col-lg-3">
+            <div class="glass-card p-2">
+                <div class="list-group list-group-flush bg-transparent">
+                    <a href="#profile" class="list-group-item list-group-item-action bg-transparent text-light border-0 rounded mb-1">
+                        <i class="bi bi-person me-2"></i>Profile
+                    </a>
+                    <a href="#security" class="list-group-item list-group-item-action bg-transparent text-light border-0 rounded mb-1">
+                        <i class="bi bi-shield-lock me-2"></i>Password
+                    </a>
+                    <a href="#email" class="list-group-item list-group-item-action bg-transparent text-light border-0 rounded mb-1">
+                        <i class="bi bi-envelope-at me-2"></i>Email Address
+                    </a>
+                    <a href="#notifications" class="list-group-item list-group-item-action bg-transparent text-light border-0 rounded mb-1">
+                        <i class="bi bi-bell me-2"></i>Notifications
+                    </a>
+                    <a href="#sessions" class="list-group-item list-group-item-action bg-transparent text-light border-0 rounded">
+                        <i class="bi bi-laptop me-2"></i>Sessions
+                    </a>
+                </div>
+            </div>
+        </div>
+
+        <!-- Settings cards -->
+        <div class="col-lg-9">
+            <!-- Profile -->
+            <div class="glass-card mb-4" id="profile">
+                <div class="card-body p-4">
+                    <h5 class="mb-3"><i class="bi bi-person-badge me-2 text-primary"></i>Profile Information</h5>
+                    <form method="POST" action="{{ url_for('settings.update_profile') }}" data-loading-form>
+                        <div class="row g-3">
+                            <div class="col-md-6">
+                                <label for="name" class="form-label">Full Name</label>
+                                <input type="text" class="form-control" id="name" name="name"
+                                       value="{{ user_data.name }}" required minlength="2" maxlength="150">
+                            </div>
+                            <div class="col-md-6">
+                                <label class="form-label">Account Role</label>
+                                <input type="text" class="form-control" value="{{ user_data.role | capitalize }}" disabled>
+                            </div>
+                            <div class="col-md-6">
+                                <label class="form-label">Current Email</label>
+                                <div class="d-flex align-items-center gap-2 mt-1">
+                                    <span class="text-light">{{ user_data.email }}</span>
+                                    {% if user_data.email_verified %}
+                                        <span class="badge bg-success bg-opacity-25 text-success"><i class="bi bi-patch-check-fill me-1"></i>Verified</span>
+                                    {% else %}
+                                        <span class="badge bg-warning bg-opacity-25 text-warning">Unverified</span>
+                                    {% endif %}
+                                </div>
+                            </div>
+                            <div class="col-md-6">
+                                <label class="form-label">Account Status</label>
+                                <div class="mt-1">
+                                    <span class="badge bg-info bg-opacity-25 text-info">{{ user_data.status | replace('_', ' ') | title }}</span>
+                                </div>
+                            </div>
+                        </div>
+                        <div class="mt-4">
+                            <button type="submit" class="btn btn-primary-gradient" data-loading-text="Saving...">
+                                <i class="bi bi-check2 me-1"></i>Save Profile
+                            </button>
+                        </div>
+                    </form>
+                </div>
+            </div>
+
+            <!-- Change Password -->
+            <div class="glass-card mb-4" id="security">
+                <div class="card-body p-4">
+                    <h5 class="mb-2"><i class="bi bi-shield-lock me-2 text-primary"></i>Change Password</h5>
+                    <p class="text-muted small mb-3">Updating your password automatically signs out all other active sessions.</p>
+                    <form method="POST" action="{{ url_for('settings.change_password') }}" id="changePasswordForm" data-loading-form>
+                        <div class="mb-3">
+                            <label for="current_password" class="form-label">Current Password</label>
+                            <div class="input-group">
+                                <input type="password" class="form-control" id="current_password" name="current_password" required autocomplete="current-password">
+                                <button class="btn btn-outline-secondary" type="button" data-toggle-password="current_password" aria-label="Show password">
+                                    <i class="bi bi-eye"></i>
+                                </button>
+                            </div>
+                        </div>
+                        <div class="row g-3">
+                            <div class="col-md-6">
+                                <label for="new_password" class="form-label">New Password</label>
+                                <div class="input-group">
+                                    <input type="password" class="form-control" id="new_password" name="new_password" required minlength="8" autocomplete="new-password">
+                                    <button class="btn btn-outline-secondary" type="button" data-toggle-password="new_password" aria-label="Show password">
+                                        <i class="bi bi-eye"></i>
+                                    </button>
+                                </div>
+                                <div class="form-text small text-muted">8+ chars, upper, lower, digit, and symbol.</div>
+                            </div>
+                            <div class="col-md-6">
+                                <label for="confirm_password" class="form-label">Confirm New Password</label>
+                                <div class="input-group">
+                                    <input type="password" class="form-control" id="confirm_password" name="confirm_password" required minlength="8" autocomplete="new-password">
+                                    <button class="btn btn-outline-secondary" type="button" data-toggle-password="confirm_password" aria-label="Show password">
+                                        <i class="bi bi-eye"></i>
+                                    </button>
+                                </div>
+                            </div>
+                        </div>
+                        <div class="mt-4">
+                            <button type="submit" class="btn btn-primary-gradient" data-loading-text="Updating...">
+                                <i class="bi bi-key me-1"></i>Update Password
+                            </button>
+                        </div>
+                    </form>
+                </div>
+            </div>
+
+            <!-- Change Email via OTP -->
+            <div class="glass-card mb-4" id="email">
+                <div class="card-body p-4">
+                    <h5 class="mb-2"><i class="bi bi-envelope-at me-2 text-primary"></i>Change Email Address</h5>
+                    <p class="text-muted small mb-3">Your email is only changed after verifying a 6-digit code sent to the new address.</p>
+
+                    {% if user_data.pending_email %}
+                    <div class="alert alert-info glass-alert mb-3">
+                        <div class="fw-semibold mb-1"><i class="bi bi-hourglass-split me-1"></i>Pending verification for: {{ user_data.pending_email }}</div>
+                        <div class="small">Enter the 6-digit code sent to your new address (expires in {{ otp_expiry_minutes }} minutes).</div>
+                    </div>
+                    <form method="POST" action="{{ url_for('settings.verify_email_change') }}" class="row g-2 align-items-end mb-3" data-loading-form>
+                        <div class="col-sm-6">
+                            <label for="email_otp" class="form-label">Verification Code</label>
+                            <input type="text" class="form-control text-center fw-bold" style="letter-spacing: 0.3rem;"
+                                   id="email_otp" name="otp" maxlength="6" pattern="\d{6}" inputmode="numeric" placeholder="••••••" required>
+                        </div>
+                        <div class="col-sm-6 d-flex gap-2">
+                            <button type="submit" class="btn btn-primary-gradient flex-grow-1" data-loading-text="Verifying...">
+                                Confirm Email
+                            </button>
+                        </div>
+                    </form>
+                    <div class="d-flex gap-2 mb-3">
+                        <button type="button" class="btn btn-glass btn-sm" id="resendEmailChangeBtn" onclick="resendEmailChangeOtp()">
+                            <i class="bi bi-arrow-clockwise me-1"></i>Resend Code
+                        </button>
+                        <form method="POST" action="{{ url_for('settings.cancel_email_change') }}" class="d-inline">
+                            <button type="submit" class="btn btn-outline-secondary btn-sm">Cancel Change</button>
+                        </form>
+                    </div>
+                    <div id="emailChangeFeedback" class="alert d-none small"></div>
+                    <hr class="border-secondary border-opacity-25">
+                    {% endif %}
+
+                    <form method="POST" action="{{ url_for('settings.request_email_change') }}" data-loading-form>
+                        <div class="row g-3">
+                            <div class="col-md-6">
+                                <label for="new_email" class="form-label">New Email Address</label>
+                                <input type="email" class="form-control" id="new_email" name="new_email" placeholder="new@example.com" required>
+                            </div>
+                            <div class="col-md-6">
+                                <label for="email_current_password" class="form-label">Confirm Current Password</label>
+                                <div class="input-group">
+                                    <input type="password" class="form-control" id="email_current_password" name="current_password" required>
+                                    <button class="btn btn-outline-secondary" type="button" data-toggle-password="email_current_password" aria-label="Show password">
+                                        <i class="bi bi-eye"></i>
+                                    </button>
+                                </div>
+                            </div>
+                        </div>
+                        <div class="mt-4">
+                            <button type="submit" class="btn btn-glass" data-loading-text="Sending code...">
+                                <i class="bi bi-send me-1"></i>Send Verification Code
+                            </button>
+                        </div>
+                    </form>
+                </div>
+            </div>
+
+            <!-- Notifications -->
+            <div class="glass-card mb-4" id="notifications">
+                <div class="card-body p-4">
+                    <h5 class="mb-2"><i class="bi bi-bell me-2 text-primary"></i>Email Notifications</h5>
+                    <p class="text-muted small mb-3">
+                        Control non-essential account update emails (such as approval notifications).
+                        Security-critical messages (verification codes and password resets) are always sent.
+                    </p>
+                    <form method="POST" action="{{ url_for('settings.update_notifications') }}" data-loading-form>
+                        <div class="form-check form-switch mb-3">
+                            <input class="form-check-input" type="checkbox" role="switch"
+                                   id="email_notifications_enabled" name="email_notifications_enabled" value="1"
+                                   {% if user_data.email_notifications_enabled %}checked{% endif %}>
+                            <label class="form-check-label" for="email_notifications_enabled">
+                                Receive non-essential email notifications
+                            </label>
+                        </div>
+                        <button type="submit" class="btn btn-primary-gradient btn-sm" data-loading-text="Saving...">
+                            <i class="bi bi-check2 me-1"></i>Save Preferences
+                        </button>
+                    </form>
+                </div>
+            </div>
+
+            <!-- Active Sessions -->
+            <div class="glass-card" id="sessions">
+                <div class="card-body p-4">
+                    <h5 class="mb-2"><i class="bi bi-laptop me-2 text-danger"></i>Active Session Security</h5>
+                    <p class="text-muted small mb-3">
+                        Sign out of SmartLearn across all browsers and devices. You will be redirected to sign in again.
+                    </p>
+                    <div class="d-flex flex-wrap gap-2">
+                        <a href="{{ url_for('auth.logout') }}" class="btn btn-glass">
+                            <i class="bi bi-box-arrow-right me-1"></i>Logout This Session
+                        </a>
+                        <form method="POST" action="{{ url_for('settings.logout_all_sessions') }}" class="d-inline">
+                            <button type="submit" class="btn btn-outline-danger"
+                                    data-confirm="Sign out from all active devices and sessions?">
+                                <i class="bi bi-shield-x me-1"></i>Logout All Sessions
+                            </button>
+                        </form>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+{% endblock %}
+
+{% block extra_scripts %}
+<script>
+{% if user_data.pending_email %}
+function resendEmailChangeOtp() {
+    const btn = document.getElementById('resendEmailChangeBtn');
+    const box = document.getElementById('emailChangeFeedback');
+    btn.disabled = true;
+    const formData = new FormData();
+    formData.append('email', '{{ user_data.pending_email }}');
+    formData.append('otp_type', 'email_change');
+
+    fetch("{{ url_for('auth.resend_otp') }}", { method: 'POST', body: formData })
+        .then(r => r.json().then(data => ({ ok: r.ok, data })))
+        .then(({ ok, data }) => {
+            box.className = 'alert small ' + (ok && data.success ? 'alert-success' : 'alert-warning');
+            box.textContent = data.message || 'Done.';
+            box.classList.remove('d-none');
+            setTimeout(() => { btn.disabled = false; }, ok ? 5000 : 1500);
+        })
+        .catch(() => {
+            box.className = 'alert small alert-danger';
+            box.textContent = 'Network error. Please try again.';
+            box.classList.remove('d-none');
+            btn.disabled = false;
+        });
+}
+{% endif %}
+</script>
+{% endblock %}

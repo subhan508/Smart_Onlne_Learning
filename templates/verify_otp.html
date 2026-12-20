@@ -15,23 +15,26 @@
             </p>
         </div>
 
-        <form method="POST" action="{{ url_for('auth.verify_otp') }}" id="otpForm">
+        <div id="resendFeedback" class="alert d-none small mb-3" role="alert"></div>
+
+        <form method="POST" action="{{ url_for('auth.verify_otp') }}" id="otpForm" data-loading-form>
             <input type="hidden" name="email" value="{{ email }}">
 
             <div class="mb-4">
                 <label for="otp" class="form-label text-center d-block">6-Digit Verification Code</label>
                 <div class="input-group">
                     <span class="input-group-text"><i class="bi bi-key-fill"></i></span>
-                    <input type="text" class="form-control text-center fs-4 fw-bold letter-spacing-lg"
-                           id="otp" name="otp" maxlength="6" pattern="\d{6}"
+                    <input type="text" class="form-control text-center fs-4 fw-bold"
+                           style="letter-spacing: 0.35rem;"
+                           id="otp" name="otp" maxlength="6" pattern="\d{6}" inputmode="numeric"
                            placeholder="••••••" required autocomplete="one-time-code" autofocus>
                 </div>
                 <div class="form-text text-center text-muted small mt-2">
-                    Code expires in 10 minutes.
+                    Code expires in {{ expiry_minutes|default(5) }} minutes.
                 </div>
             </div>
 
-            <button type="submit" class="btn btn-primary-gradient w-100 py-2 mb-3" id="verifyBtn">
+            <button type="submit" class="btn btn-primary-gradient w-100 py-2 mb-3" id="verifyBtn" data-loading-text="Verifying...">
                 <i class="bi bi-check-circle me-2"></i>Verify & Continue
             </button>
         </form>
@@ -42,25 +45,37 @@
                 <i class="bi bi-arrow-clockwise me-1"></i><span id="resendText">Resend Code</span>
             </button>
             <div id="cooldownText" class="text-muted small mt-2 d-none">
-                You can request another code in <span id="cooldownTimer" class="fw-bold text-primary">60</span>s
+                You can request another code in <span id="cooldownTimer" class="fw-bold text-primary">{{ cooldown_seconds|default(60) }}</span>s
             </div>
         </div>
     </div>
 </div>
+{% endblock %}
 
+{% block extra_scripts %}
 <script>
 let cooldownSeconds = 0;
 let timerInterval = null;
+const defaultCooldown = {{ cooldown_seconds|default(60) | int }};
+
+function showResendFeedback(message, type) {
+    const box = document.getElementById('resendFeedback');
+    box.className = 'alert small mb-3 alert-' + type;
+    box.textContent = message;
+    box.classList.remove('d-none');
+}
 
 function startCooldown(seconds) {
     cooldownSeconds = seconds;
     const btn = document.getElementById('resendBtn');
     const cooldownDiv = document.getElementById('cooldownText');
     const timerSpan = document.getElementById('cooldownTimer');
+    const textSpan = document.getElementById('resendText');
 
     btn.disabled = true;
     cooldownDiv.classList.remove('d-none');
     timerSpan.textContent = cooldownSeconds;
+    textSpan.textContent = 'Resend Code';
 
     if (timerInterval) clearInterval(timerInterval);
 
@@ -71,15 +86,16 @@ function startCooldown(seconds) {
             clearInterval(timerInterval);
             btn.disabled = false;
             cooldownDiv.classList.add('d-none');
-            document.getElementById('resendText').textContent = 'Resend Code';
+            textSpan.textContent = 'Resend Code';
         }
     }, 1000);
 }
 
 function resendCode() {
     const btn = document.getElementById('resendBtn');
+    const textSpan = document.getElementById('resendText');
     btn.disabled = true;
-    document.getElementById('resendText').textContent = 'Sending...';
+    textSpan.textContent = 'Sending...';
 
     const formData = new FormData();
     formData.append('email', '{{ email }}');
@@ -89,21 +105,21 @@ function resendCode() {
         method: 'POST',
         body: formData
     })
-    .then(r => r.json())
-    .then(data => {
-        if (data.success) {
-            alert(data.message);
-            startCooldown(60);
+    .then(r => r.json().then(data => ({ ok: r.ok, status: r.status, data })))
+    .then(({ ok, data }) => {
+        if (ok && data.success) {
+            showResendFeedback(data.message, 'success');
+            startCooldown(data.cooldown_seconds || defaultCooldown);
         } else {
-            alert(data.message);
+            showResendFeedback(data.message || 'Could not resend verification code.', 'warning');
             btn.disabled = false;
-            document.getElementById('resendText').textContent = 'Resend Code';
+            textSpan.textContent = 'Resend Code';
         }
     })
-    .catch(err => {
-        alert('Failed to resend code. Please try again.');
+    .catch(() => {
+        showResendFeedback('Network error while resending code. Please try again.', 'danger');
         btn.disabled = false;
-        document.getElementById('resendText').textContent = 'Resend Code';
+        textSpan.textContent = 'Resend Code';
     });
 }
 </script>

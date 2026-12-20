@@ -124,7 +124,7 @@ class TestOTPVerification:
 
     def test_verify_valid_otp(self, app, client):
         with app.app_context():
-            execute_db("INSERT INTO users (name, email, password_hash, role, status) VALUES ('Bob', 'bob@test.com', 'hash', 'student', 'unverified')")
+            execute_db("INSERT INTO users (name, email, password_hash, role, status, email_verified) VALUES ('Bob', 'bob@test.com', 'hash', 'student', 'unverified', 0)")
             _, _, code = create_and_send_otp('bob@test.com', otp_type='registration')
 
         with client.session_transaction() as sess:
@@ -133,11 +133,30 @@ class TestOTPVerification:
         response = client.post('/verify-otp', data={'otp': code, 'email': 'bob@test.com'}, follow_redirects=True)
         assert response.status_code == 200
         assert b'Email verified successfully' in response.data
+        assert b'student account is now active' in response.data
+
+        with app.app_context():
+            user = query_db('SELECT status, email_verified FROM users WHERE email = ?', ['bob@test.com'], one=True)
+            assert user['status'] == 'approved'
+            assert user['email_verified'] == 1
+
+    def test_verify_valid_otp_teacher_pending_approval(self, app, client):
+        with app.app_context():
+            execute_db("INSERT INTO users (name, email, password_hash, role, status, email_verified) VALUES ('Prof', 'prof@test.com', 'hash', 'teacher', 'unverified', 0)")
+            _, _, code = create_and_send_otp('prof@test.com', otp_type='registration')
+
+        with client.session_transaction() as sess:
+            sess['verify_email'] = 'prof@test.com'
+
+        response = client.post('/verify-otp', data={'otp': code, 'email': 'prof@test.com'}, follow_redirects=True)
+        assert response.status_code == 200
+        assert b'Email verified successfully' in response.data
         assert b'Pending Administrator Approval' in response.data
 
         with app.app_context():
-            user = query_db('SELECT status FROM users WHERE email = ?', ['bob@test.com'], one=True)
+            user = query_db('SELECT status, email_verified FROM users WHERE email = ?', ['prof@test.com'], one=True)
             assert user['status'] == 'pending_approval'
+            assert user['email_verified'] == 1
 
     def test_verify_wrong_otp_decrements_attempts(self, app, client):
         with app.app_context():
@@ -169,6 +188,7 @@ class TestOTPVerification:
 
     def test_resend_otp_cooldown(self, app, client):
         with app.app_context():
+            execute_db("INSERT INTO users (name, email, password_hash, role, status, email_verified) VALUES ('Eve', 'eve@test.com', 'hash', 'student', 'unverified', 0)")
             create_and_send_otp('eve@test.com', otp_type='registration')
 
         response = client.post('/resend-otp', data={'email': 'eve@test.com', 'otp_type': 'registration'})
@@ -218,39 +238,61 @@ class TestAccountAccessGating:
 
 
 class TestForgotPasswordFlow:
-    """Test forgot password and reset with OTP."""
+    """Test forgot password and reset with single-use hashed URL tokens."""
 
-    def test_forgot_password_generates_otp(self, app, client):
+    def test_forgot_password_generates_hashed_token(self, app, client):
+        from unittest.mock import patch
+        from services.password_reset_service import hash_reset_token
+
+        captured = {}
+
+        def fake_send(to_email, reset_url, expiry_minutes=15, user_name=None):
+            captured['url'] = reset_url
+            captured['expiry'] = expiry_minutes
+            return True, 'ok'
+
         with app.app_context():
             pwd_hash = generate_password_hash('OldP@ssw0rd1!')
             execute_db("INSERT INTO users (name, email, password_hash, role, status) VALUES ('Jack', 'jack@test.com', ?, 'student', 'approved')", [pwd_hash])
 
-        response = client.post('/forgot-password', data={'email': 'jack@test.com'}, follow_redirects=True)
-        assert b'New Password' in response.data
+        with patch('services.password_reset_service.send_password_reset_email', side_effect=fake_send):
+            response = client.post('/forgot-password', data={'email': 'jack@test.com'}, follow_redirects=True)
+
+        assert response.status_code == 200
+        assert b'password reset link has been sent' in response.data
+        assert captured['expiry'] == 15
+        raw_token = captured['url'].rstrip('/').split('/')[-1]
 
         with app.app_context():
-            otp_row = query_db("SELECT * FROM email_otps WHERE email = 'jack@test.com' AND otp_type = 'password_reset'", one=True)
-            assert otp_row is not None
+            token_row = query_db("SELECT * FROM password_reset_tokens", one=True)
+            assert token_row is not None
+            assert token_row['token_hash'] == hash_reset_token(raw_token)
+            assert token_row['token_hash'] != raw_token
 
     def test_reset_password_updates_password(self, app, client):
+        from unittest.mock import patch
+
+        captured = {}
+
+        def fake_send(to_email, reset_url, expiry_minutes=15, user_name=None):
+            captured['url'] = reset_url
+            return True, 'ok'
+
         with app.app_context():
             pwd_hash = generate_password_hash('OldP@ssw0rd1!')
             execute_db("INSERT INTO users (name, email, password_hash, role, status) VALUES ('Kelly', 'kelly@test.com', ?, 'student', 'approved')", [pwd_hash])
-            _, _, code = create_and_send_otp('kelly@test.com', otp_type='password_reset')
 
-        with client.session_transaction() as sess:
-            sess['reset_email'] = 'kelly@test.com'
+        with patch('services.password_reset_service.send_password_reset_email', side_effect=fake_send):
+            client.post('/forgot-password', data={'email': 'kelly@test.com'}, follow_redirects=True)
 
-        response = client.post('/reset-password', data={
-            'email': 'kelly@test.com',
-            'otp': code,
+        raw_token = captured['url'].rstrip('/').split('/')[-1]
+        response = client.post(f'/reset-password/{raw_token}', data={
             'password': 'BrandNewP@ss123!',
             'confirm_password': 'BrandNewP@ss123!'
         }, follow_redirects=True)
 
         assert b'Your password has been successfully reset' in response.data
 
-        # Verify login works with new password
         login_resp = client.post('/login', data={'email': 'kelly@test.com', 'password': 'BrandNewP@ss123!'}, follow_redirects=True)
         assert b'Welcome back, Kelly!' in login_resp.data
 
@@ -337,6 +379,9 @@ class TestResendEmailService:
             app.config['EMAIL_FROM'] = 'SmartLearn <noreply@domain.com>'
 
             with patch('services.email_service._send_via_resend', return_value=(True, "Sent via Resend")) as mock_send:
+                app.config['SMTP_HOST'] = ''
+                app.config['SMTP_USERNAME'] = ''
+                app.config['SMTP_PASSWORD'] = ''
                 success, msg = send_email("user@test.com", "Subject", "<p>Hello</p>")
                 assert success is True
                 mock_send.assert_called_once_with(
@@ -354,6 +399,9 @@ class TestResendEmailService:
         with app.app_context():
             app.config['TESTING'] = False
             app.config['RESEND_API_KEY'] = ''
+            app.config['SMTP_HOST'] = ''
+            app.config['SMTP_USERNAME'] = ''
+            app.config['SMTP_PASSWORD'] = ''
             monkeypatch.setenv('RENDER', 'true')
 
             success, msg = send_email("user@test.com", "Subject", "<p>Hello</p>")

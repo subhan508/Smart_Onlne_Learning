@@ -1,0 +1,77 @@
+{% extends "base.html" %}
+{% block title %}Authentication Settings{% endblock %}
+
+{% block content %}
+<div class="container py-3" style="max-width: 780px;">
+    <div class="dashboard-header fade-in">
+        <h1><i class="bi bi-sliders me-2" style="color: var(--accent);"></i>Authentication Settings</h1>
+        <p class="subtitle">Configure platform registration availability and OTP limits. All values are validated server-side and audited.</p>
+    </div>
+
+    <div class="glass-card mb-4">
+        <div class="card-body p-4">
+            <form method="POST" action="{{ url_for('admin.auth_settings') }}" data-loading-form>
+                <div class="form-check form-switch mb-4">
+                    <input class="form-check-input" type="checkbox" role="switch"
+                           id="registration_enabled" name="registration_enabled" value="1"
+                           {% if settings.registration_enabled %}checked{% endif %}>
+                    <label class="form-check-label fw-semibold" for="registration_enabled">
+                        Allow new public registrations (Students &amp; Teachers)
+                    </label>
+                    <div class="form-text text-muted small">
+                        Admin self-registration is permanently disabled regardless of this setting.
+                    </div>
+                </div>
+
+                <div class="row g-3 mb-4">
+                    <div class="col-md-6">
+                        <label for="otp_expiry_minutes" class="form-label">OTP Expiry (minutes)</label>
+                        <input type="number" class="form-control" id="otp_expiry_minutes" name="otp_expiry_minutes"
+                               min="{{ otp_expiry_min }}" max="{{ otp_expiry_max }}"
+                               value="{{ settings.otp_expiry_minutes }}" required>
+                        <div class="form-text text-muted small">Allowed range: {{ otp_expiry_min }}–{{ otp_expiry_max }} minutes.</div>
+                    </div>
+                    <div class="col-md-6">
+                        <label for="otp_cooldown_seconds" class="form-label">OTP Resend Cooldown (seconds)</label>
+                        <input type="number" class="form-control" id="otp_cooldown_seconds" name="otp_cooldown_seconds"
+                               min="{{ otp_cooldown_min }}" max="{{ otp_cooldown_max }}"
+                               value="{{ settings.otp_cooldown_seconds }}" required>
+                        <div class="form-text text-muted small">Allowed range: {{ otp_cooldown_min }}–{{ otp_cooldown_max }} seconds.</div>
+                    </div>
+                </div>
+
+                <button type="submit" class="btn btn-primary-gradient" data-loading-text="Saving...">
+                    <i class="bi bi-check2-circle me-1"></i>Save Authentication Settings
+                </button>
+            </form>
+        </div>
+    </div>
+
+    <div class="glass-card">
+        <div class="card-body p-4">
+            <h5 class="mb-3"><i class="bi bi-envelope-check me-2 text-primary"></i>Email Transport Status</h5>
+            <p class="text-muted small mb-3">
+                Credentials and API keys are managed strictly through server environment variables and are never shown here.
+            </p>
+            <div class="d-flex flex-wrap gap-3">
+                <div>
+                    <span class="text-muted small me-2">SMTP Primary:</span>
+                    {% if smtp_configured %}
+                        <span class="badge bg-success bg-opacity-25 text-success">Configured</span>
+                    {% else %}
+                        <span class="badge bg-secondary bg-opacity-25 text-light">Not configured</span>
+                    {% endif %}
+                </div>
+                <div>
+                    <span class="text-muted small me-2">Resend HTTPS Fallback:</span>
+                    {% if resend_configured %}
+                        <span class="badge bg-success bg-opacity-25 text-success">Configured</span>
+                    {% else %}
+                        <span class="badge bg-secondary bg-opacity-25 text-light">Not configured</span>
+                    {% endif %}
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+{% endblock %}

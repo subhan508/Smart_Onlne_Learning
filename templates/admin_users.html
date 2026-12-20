@@ -3,21 +3,38 @@
 
 {% block content %}
 <div class="container py-3">
-    <div class="dashboard-header fade-in">
-        <h1><i class="bi bi-people-fill me-2" style="color: var(--accent);"></i>Manage Users</h1>
-        <p class="subtitle">View, search, and manage all platform users.</p>
+    <div class="dashboard-header fade-in d-flex flex-wrap justify-content-between align-items-center gap-2">
+        <div>
+            <h1><i class="bi bi-people-fill me-2" style="color: var(--accent);"></i>Manage Users</h1>
+            <p class="subtitle mb-0">View, search, verify, approve teachers, initiate password resets, and manage platform users.</p>
+        </div>
+        <div class="d-flex gap-2">
+            <a href="{{ url_for('admin.activity_log') }}" class="btn btn-glass btn-sm">
+                <i class="bi bi-shield-check me-1"></i>Auth Activity
+            </a>
+            <a href="{{ url_for('admin.auth_settings') }}" class="btn btn-glass btn-sm">
+                <i class="bi bi-sliders me-1"></i>Auth Settings
+            </a>
+        </div>
     </div>
+
+    {% if pending_teachers_count is defined and pending_teachers_count > 0 %}
+    <div class="alert alert-warning glass-alert d-flex justify-content-between align-items-center flex-wrap gap-2 mb-4">
+        <span><i class="bi bi-hourglass-split me-2"></i><strong>{{ pending_teachers_count }}</strong> teacher account(s) awaiting administrator approval.</span>
+        <a href="{{ url_for('admin.manage_users', role='teacher', status='pending_approval') }}" class="btn btn-warning btn-sm">Review Now</a>
+    </div>
+    {% endif %}
 
     <!-- Filters -->
     <div class="glass-card mb-4">
         <div class="card-body">
             <form method="GET" class="row g-3 align-items-end">
-                <div class="col-md-5">
+                <div class="col-md-4">
                     <label for="search" class="form-label">Search</label>
                     <input type="text" class="form-control" id="search" name="search"
                            value="{{ search }}" placeholder="Search by name or email">
                 </div>
-                <div class="col-md-4">
+                <div class="col-md-2">
                     <label for="role" class="form-label">Role</label>
                     <select class="form-select" id="role" name="role">
                         <option value="">All Roles</option>
@@ -26,7 +43,26 @@
                         <option value="admin" {% if role_filter == 'admin' %}selected{% endif %}>Admin</option>
                     </select>
                 </div>
-                <div class="col-md-3">
+                <div class="col-md-2">
+                    <label for="verified" class="form-label">Email Verified</label>
+                    <select class="form-select" id="verified" name="verified">
+                        <option value="">All</option>
+                        <option value="verified" {% if verified_filter == 'verified' %}selected{% endif %}>Verified</option>
+                        <option value="unverified" {% if verified_filter == 'unverified' %}selected{% endif %}>Unverified</option>
+                    </select>
+                </div>
+                <div class="col-md-2">
+                    <label for="status" class="form-label">Status</label>
+                    <select class="form-select" id="status" name="status">
+                        <option value="">All Statuses</option>
+                        <option value="approved" {% if status_filter == 'approved' %}selected{% endif %}>Approved</option>
+                        <option value="pending_approval" {% if status_filter == 'pending_approval' %}selected{% endif %}>Pending Approval</option>
+                        <option value="unverified" {% if status_filter == 'unverified' %}selected{% endif %}>Unverified</option>
+                        <option value="rejected" {% if status_filter == 'rejected' %}selected{% endif %}>Rejected</option>
+                        <option value="suspended" {% if status_filter == 'suspended' %}selected{% endif %}>Suspended</option>
+                    </select>
+                </div>
+                <div class="col-md-2">
                     <button type="submit" class="btn btn-primary-gradient w-100">
                         <i class="bi bi-filter me-1"></i>Filter
                     </button>
@@ -39,14 +75,14 @@
     <div class="glass-card">
         <div class="card-body p-0">
             <div class="table-responsive">
-                <table class="table table-glass mb-0">
+                <table class="table table-glass mb-0 align-middle">
                     <thead>
                         <tr>
                             <th>ID</th>
-                            <th>Name</th>
-                            <th>Email</th>
+                            <th>Name / Email</th>
                             <th>Role</th>
-                            <th>Status</th>
+                            <th>Email Verification</th>
+                            <th>Account Status</th>
                             <th>Joined</th>
                             <th>Actions</th>
                         </tr>
@@ -55,19 +91,75 @@
                         {% for user in users %}
                         <tr>
                             <td>{{ user.id }}</td>
-                            <td class="fw-semibold">{{ user.name }}</td>
-                            <td class="text-muted small">{{ user.email }}</td>
+                            <td>
+                                <div class="fw-semibold">{{ user.name }}</div>
+                                <div class="text-muted small">{{ user.email }}</div>
+                            </td>
                             <td><span class="role-badge">{{ user.role }}</span></td>
                             <td>
-                                {% if user.is_active %}
-                                <span class="badge bg-success bg-opacity-25 text-success">Active</span>
+                                {% if user.email_verified %}
+                                    <span class="badge bg-success bg-opacity-25 text-success"><i class="bi bi-patch-check-fill me-1"></i>Verified</span>
+                                    {% if user.email_verified_at %}
+                                        <div class="text-muted" style="font-size: 0.72rem;">{{ user.email_verified_at }}</div>
+                                    {% endif %}
                                 {% else %}
-                                <span class="badge bg-danger bg-opacity-25 text-danger">Inactive</span>
+                                    <span class="badge bg-warning bg-opacity-25 text-warning"><i class="bi bi-exclamation-circle me-1"></i>Unverified</span>
+                                {% endif %}
+                            </td>
+                            <td>
+                                {% if not user.is_active %}
+                                    <span class="badge bg-danger bg-opacity-25 text-danger">Inactive</span>
+                                {% elif user.status == 'approved' %}
+                                    <span class="badge bg-success bg-opacity-25 text-success">Approved</span>
+                                {% elif user.status == 'pending_approval' %}
+                                    <span class="badge bg-warning bg-opacity-25 text-warning">Pending Approval</span>
+                                {% elif user.status == 'unverified' %}
+                                    <span class="badge bg-secondary bg-opacity-25 text-light">Awaiting Email</span>
+                                {% elif user.status == 'rejected' %}
+                                    <span class="badge bg-danger bg-opacity-25 text-danger">Rejected</span>
+                                {% else %}
+                                    <span class="badge bg-secondary bg-opacity-25 text-light">{{ user.status }}</span>
                                 {% endif %}
                             </td>
                             <td class="text-muted small">{{ user.created_at }}</td>
                             <td>
-                                <div class="d-flex gap-1">
+                                <div class="d-flex flex-wrap gap-1">
+                                    {% if user.status == 'pending_approval' and user.role != 'admin' %}
+                                    <form method="POST" action="{{ url_for('admin.approve_user', user_id=user.id) }}" class="d-inline">
+                                        <button type="submit" class="btn btn-glass btn-sm" title="Approve account"
+                                                data-confirm="Approve account for {{ user.name }}?">
+                                            <i class="bi bi-check-lg text-success"></i>
+                                        </button>
+                                    </form>
+                                    <form method="POST" action="{{ url_for('admin.reject_user', user_id=user.id) }}" class="d-inline">
+                                        <button type="submit" class="btn btn-glass btn-sm" title="Reject account"
+                                                data-confirm="Reject account for {{ user.name }}?">
+                                            <i class="bi bi-x-lg text-danger"></i>
+                                        </button>
+                                    </form>
+                                    {% endif %}
+
+                                    {% if not user.email_verified or user.status == 'unverified' %}
+                                    <form method="POST" action="{{ url_for('admin.resend_verification', user_id=user.id) }}" class="d-inline">
+                                        <button type="submit" class="btn btn-glass btn-sm" title="Resend verification email">
+                                            <i class="bi bi-envelope-arrow-up text-info"></i>
+                                        </button>
+                                    </form>
+                                    <form method="POST" action="{{ url_for('admin.manual_verify', user_id=user.id) }}" class="d-inline">
+                                        <button type="submit" class="btn btn-glass btn-sm" title="Manually verify email"
+                                                data-confirm="Manually verify email for {{ user.name }}? This will be recorded in the audit log.">
+                                            <i class="bi bi-patch-check text-success"></i>
+                                        </button>
+                                    </form>
+                                    {% endif %}
+
+                                    <form method="POST" action="{{ url_for('admin.send_user_password_reset', user_id=user.id) }}" class="d-inline">
+                                        <button type="submit" class="btn btn-glass btn-sm" title="Send password reset link"
+                                                data-confirm="Send a password reset link to {{ user.email }}?">
+                                            <i class="bi bi-key text-warning"></i>
+                                        </button>
+                                    </form>
+
                                     <form method="POST" action="{{ url_for('admin.toggle_user', user_id=user.id) }}" class="d-inline">
                                         <button type="submit" class="btn btn-glass btn-sm"
                                                 title="{% if user.is_active %}Deactivate{% else %}Activate{% endif %}">

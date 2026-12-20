@@ -53,12 +53,24 @@
         <!-- Main Content -->
         <div class="col-lg-8">
             <!-- Quick Actions -->
-            <div class="d-flex gap-2 mb-4">
+            <div class="d-flex flex-wrap gap-2 mb-4">
                 <a href="{{ url_for('admin.manage_users') }}" class="btn btn-primary-gradient btn-sm">
                     <i class="bi bi-people me-1"></i>Manage Users
                 </a>
+                <a href="{{ url_for('admin.manage_users', role='teacher', status='pending_approval') }}" class="btn btn-glass btn-sm">
+                    <i class="bi bi-person-check me-1"></i>Pending Teachers
+                    {% if pending_teachers is defined and pending_teachers > 0 %}
+                    <span class="badge bg-warning text-dark ms-1">{{ pending_teachers }}</span>
+                    {% endif %}
+                </a>
                 <a href="{{ url_for('admin.manage_courses') }}" class="btn btn-accent btn-sm">
                     <i class="bi bi-collection me-1"></i>Manage Courses
+                </a>
+                <a href="{{ url_for('admin.activity_log') }}" class="btn btn-glass btn-sm">
+                    <i class="bi bi-shield-check me-1"></i>Auth Activity
+                </a>
+                <a href="{{ url_for('admin.auth_settings') }}" class="btn btn-glass btn-sm">
+                    <i class="bi bi-sliders me-1"></i>Auth Settings
                 </a>
             </div>
 

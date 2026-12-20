@@ -9,9 +9,16 @@ from database.database import get_db, close_db
 
 
 def seed_all(app):
-    """Seed all demo data inside an app context."""
+    """Seed demo data inside an app context safely for both dev and production."""
+    import os
+    is_prod = bool(os.environ.get('RENDER') or app.config.get('FLASK_ENV') == 'production')
+
     with app.app_context():
         db = get_db()
+
+        # Check whether database already has users (never recreate deleted demo users in production)
+        existing_user_cnt_row = db.execute('SELECT COUNT(*) as cnt FROM users').fetchone()
+        has_existing_users = bool(existing_user_cnt_row and existing_user_cnt_row['cnt'] > 0)
 
         # ------------------------------------------------------------------
         # 1. Demo Users
@@ -26,15 +33,15 @@ def seed_all(app):
             ('Demo Student', 'demo@smartlearn.com', generate_password_hash('Demo1234!'), 'student'),
         ]
 
-        for name, email, pw, role in users:
-            existing = db.execute('SELECT id FROM users WHERE email = ?', (email,)).fetchone()
-            if not existing:
-                db.execute(
-                    "INSERT INTO users (name, email, password_hash, role, status, is_active) VALUES (?, ?, ?, ?, 'approved', 1)",
-                    (name, email, pw, role)
-                )
-
-        db.commit()
+        if not (is_prod and has_existing_users):
+            for name, email, pw, role in users:
+                existing = db.execute('SELECT id FROM users WHERE email = ?', (email,)).fetchone()
+                if not existing:
+                    db.execute(
+                        "INSERT INTO users (name, email, password_hash, role, status, is_active) VALUES (?, ?, ?, ?, 'approved', 1)",
+                        (name, email, pw, role)
+                    )
+            db.commit()
 
         # Fetch IDs safely with robust fallbacks
         t1_row = db.execute("SELECT id FROM users WHERE email = 'teacher@smartlearn.com'").fetchone()
@@ -81,12 +88,7 @@ def seed_all(app):
                     'INSERT INTO courses (title, description, teacher_id, category, is_published, approval_status) VALUES (?, ?, ?, ?, ?, ?)',
                     (title, desc, tid, cat, pub, 'approved')
                 )
-            else:
-                # Ensure existing courses are active, approved, and published so they appear on all student/teacher views
-                db.execute(
-                    "UPDATE courses SET is_published = 1, approval_status = 'approved' WHERE id = ?",
-                    (existing['id'],)
-                )
+            # Never overwrite admin changes to existing courses' is_published or approval_status
 
         db.commit()
 

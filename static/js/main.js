@@ -49,4 +49,33 @@ document.addEventListener('DOMContentLoaded', function () {
         }
     });
 
+    // ── Password visibility toggles ──
+    document.querySelectorAll('[data-toggle-password]').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+            const targetId = this.getAttribute('data-toggle-password');
+            const input = document.getElementById(targetId);
+            if (!input) return;
+            const isHidden = input.type === 'password';
+            input.type = isHidden ? 'text' : 'password';
+            const icon = this.querySelector('i');
+            if (icon) {
+                icon.className = isHidden ? 'bi bi-eye-slash' : 'bi bi-eye';
+            }
+            this.setAttribute('aria-label', isHidden ? 'Hide password' : 'Show password');
+        });
+    });
+
+    // ── Prevent double submits with button loading state ──
+    document.querySelectorAll('form[data-loading-form]').forEach(function (form) {
+        form.addEventListener('submit', function () {
+            if (form.defaultPrevented) return;
+            const btn = form.querySelector('button[type="submit"]');
+            if (btn && !btn.disabled) {
+                btn.disabled = true;
+                const label = btn.getAttribute('data-loading-text') || 'Please wait...';
+                btn.innerHTML = '<span class="spinner-border spinner-border-sm me-2" role="status" aria-hidden="true"></span>' + label;
+            }
+        });
+    });
+
 });

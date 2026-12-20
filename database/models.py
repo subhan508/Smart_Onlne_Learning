@@ -20,6 +20,11 @@ class User(db.Model):
     status = db.Column(db.String(20), nullable=False, default='approved', server_default='approved', index=True)  # 'unverified', 'pending_approval', 'approved', 'rejected', 'suspended'
     rejection_reason = db.Column(db.Text, nullable=True)
     is_active = db.Column(db.Integer, nullable=False, default=1, server_default='1')
+    email_verified = db.Column(db.Integer, nullable=False, default=1, server_default='1')
+    email_verified_at = db.Column(db.DateTime, nullable=True)
+    session_version = db.Column(db.Integer, nullable=False, default=0, server_default='0')
+    pending_email = db.Column(db.String(150), nullable=True)
+    email_notifications_enabled = db.Column(db.Integer, nullable=False, default=1, server_default='1')
     profile_image = db.Column(db.String(255), nullable=True)
     streak_days = db.Column(db.Integer, nullable=False, default=0, server_default='0')
     last_active_date = db.Column(db.Date, nullable=True)
@@ -33,6 +38,7 @@ class User(db.Model):
     emotion_logs = db.relationship('EmotionLog', backref='student', lazy=True, cascade='all, delete-orphan')
     notifications = db.relationship('Notification', backref='user', lazy=True, cascade='all, delete-orphan')
     otps = db.relationship('EmailOTP', backref='user', lazy=True, cascade='all, delete-orphan')
+    reset_tokens = db.relationship('PasswordResetToken', backref='user', lazy=True, cascade='all, delete-orphan')
 
 
 class EmailOTP(db.Model):
@@ -42,7 +48,7 @@ class EmailOTP(db.Model):
     user_id = db.Column(db.Integer, db.ForeignKey('users.id', ondelete='CASCADE'), nullable=True)
     email = db.Column(db.String(150), nullable=False, index=True)
     otp_code_hash = db.Column(db.String(255), nullable=False)
-    otp_type = db.Column(db.String(30), nullable=False, default='registration', server_default='registration')  # 'registration', 'password_reset'
+    otp_type = db.Column(db.String(30), nullable=False, default='registration', server_default='registration')  # 'registration', 'password_reset', 'email_change'
     expires_at = db.Column(db.DateTime, nullable=False)
     attempts = db.Column(db.Integer, nullable=False, default=0, server_default='0')
     max_attempts = db.Column(db.Integer, nullable=False, default=5, server_default='5')
@@ -232,3 +238,25 @@ class Certificate(db.Model):
     certificate_code = db.Column(db.String(64), unique=True, nullable=False)
     issued_at = db.Column(db.DateTime, default=datetime.utcnow)
     __table_args__ = (db.UniqueConstraint('student_id', 'course_id', name='uq_student_course_certificate'),)
+
+
+class PasswordResetToken(db.Model):
+    __tablename__ = 'password_reset_tokens'
+
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey('users.id', ondelete='CASCADE'), nullable=False, index=True)
+    token_hash = db.Column(db.String(128), unique=True, nullable=False, index=True)
+    expires_at = db.Column(db.DateTime, nullable=False)
+    is_used = db.Column(db.Integer, nullable=False, default=0, server_default='0')
+    ip_address = db.Column(db.String(45), nullable=True)
+    created_at = db.Column(db.DateTime, default=datetime.utcnow)
+    used_at = db.Column(db.DateTime, nullable=True)
+
+
+class SystemSetting(db.Model):
+    __tablename__ = 'system_settings'
+
+    key = db.Column(db.String(100), primary_key=True)
+    value = db.Column(db.Text, nullable=False)
+    updated_at = db.Column(db.DateTime, default=datetime.utcnow)
+    updated_by = db.Column(db.Integer, db.ForeignKey('users.id', ondelete='SET NULL'), nullable=True)

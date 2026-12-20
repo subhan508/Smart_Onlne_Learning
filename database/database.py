@@ -10,10 +10,17 @@ import sqlite3
 from flask import g, current_app
 
 
+PG_MIGRATION_ADVISORY_LOCK_ID = 7391845201
+
+# Tables whose primary key is not an integer `id` column (skip automatic `RETURNING id`)
+TABLES_WITHOUT_ID = frozenset({'system_settings'})
+
 POSTGRES_INDEXES = [
     "CREATE INDEX IF NOT EXISTS idx_users_email ON users(email)",
     "CREATE INDEX IF NOT EXISTS idx_users_status ON users(status)",
+    "CREATE INDEX IF NOT EXISTS idx_users_email_verified ON users(email_verified)",
     "CREATE INDEX IF NOT EXISTS idx_email_otps_email ON email_otps(email)",
+    "CREATE INDEX IF NOT EXISTS idx_password_reset_tokens_user ON password_reset_tokens(user_id)",
     "CREATE INDEX IF NOT EXISTS idx_emotion_logs_student ON emotion_logs(student_id)",
     "CREATE INDEX IF NOT EXISTS idx_emotion_logs_timestamp ON emotion_logs(timestamp)",
     "CREATE INDEX IF NOT EXISTS idx_quiz_attempts_student ON quiz_attempts(student_id)",
@@ -119,42 +126,36 @@ class PostgresDBWrapper:
             cur = self._conn.cursor()
 
         # Check if INSERT statement without RETURNING clause
-        is_insert = bool(re.search(r'^\s*INSERT\s+INTO\b', pg_query, re.IGNORECASE))
+        insert_match = re.search(r'^\s*INSERT\s+INTO\s+["\']?([a-zA-Z0-9_]+)["\']?', pg_query, re.IGNORECASE)
+        is_insert = bool(insert_match)
+        target_table = insert_match.group(1).lower() if insert_match else None
         has_returning = 'RETURNING' in pg_query.upper()
+        has_on_conflict = 'ON CONFLICT' in pg_query.upper()
+        should_return_id = (
+            is_insert
+            and not has_returning
+            and not has_on_conflict
+            and target_table not in TABLES_WITHOUT_ID
+        )
 
-        if is_insert and not has_returning:
-            # Append RETURNING id to capture lastrowid
+        if should_return_id:
             pg_query_with_returning = pg_query.rstrip().rstrip(';') + ' RETURNING id'
-            try:
-                cur.execute(pg_query_with_returning, args_tuple)
-                row = cur.fetchone()
-                lastrowid = None
-                if row is not None:
-                    if hasattr(row, 'keys') and 'id' in row.keys():
-                        lastrowid = row['id']
-                    elif isinstance(row, dict):
-                        lastrowid = row.get('id')
-                    elif isinstance(row, (tuple, list)):
-                        lastrowid = row[0]
-                    else:
-                        try:
-                            lastrowid = row[0]
-                        except Exception:
-                            lastrowid = None
-                return PostgresCursorWrapper(cur, lastrowid=lastrowid)
-            except Exception:
-                # Fallback if table doesn't have an 'id' column
-                try:
-                    self._conn.rollback()
-                except Exception:
-                    pass
-                if self.driver == 'psycopg2':
-                    import psycopg2.extras
-                    cur = self._conn.cursor(cursor_factory=psycopg2.extras.DictCursor)
+            cur.execute(pg_query_with_returning, args_tuple)
+            row = cur.fetchone()
+            lastrowid = None
+            if row is not None:
+                if hasattr(row, 'keys') and 'id' in row.keys():
+                    lastrowid = row['id']
+                elif isinstance(row, dict):
+                    lastrowid = row.get('id')
+                elif isinstance(row, (tuple, list)):
+                    lastrowid = row[0]
                 else:
-                    cur = self._conn.cursor()
-                cur.execute(pg_query, args_tuple)
-                return PostgresCursorWrapper(cur)
+                    try:
+                        lastrowid = row[0]
+                    except Exception:
+                        lastrowid = None
+            return PostgresCursorWrapper(cur, lastrowid=lastrowid)
         else:
             cur.execute(pg_query, args_tuple)
             return PostgresCursorWrapper(cur)
@@ -216,15 +217,78 @@ def close_db(e=None):
         db.close()
 
 
+def _pg_exec_savepoint(db, sp_name, sql, args=()):
+    """
+    Execute an optional/recoverable PostgreSQL statement inside a SAVEPOINT so any
+    error rolls back ONLY that statement instead of poisoning the whole transaction.
+    Returns True if executed cleanly, False if rolled back to savepoint.
+    """
+    db.execute(f"SAVEPOINT {sp_name}")
+    try:
+        db.execute(sql, args)
+        db.execute(f"RELEASE SAVEPOINT {sp_name}")
+        return True
+    except Exception:
+        db.execute(f"ROLLBACK TO SAVEPOINT {sp_name}")
+        db.execute(f"RELEASE SAVEPOINT {sp_name}")
+        return False
+
+
+def _pg_get_columns(db, table_name):
+    cur = db.execute(
+        """
+        SELECT column_name FROM information_schema.columns
+        WHERE table_schema = current_schema() AND table_name = ?
+        """,
+        (table_name,),
+    )
+    return {row['column_name'] for row in cur.fetchall()}
+
+
+def _pg_ensure_email_otp_check_constraint(db):
+    """
+    Update email_otps CHECK constraint to allow ('registration', 'password_reset', 'email_change')
+    ONLY when missing or outdated — avoids unnecessary ACCESS EXCLUSIVE locks on repeat startups.
+    """
+    row = db.execute(
+        """
+        SELECT c.conname, pg_get_constraintdef(c.oid) AS condef
+        FROM pg_constraint c
+        JOIN pg_class t ON c.conrelid = t.oid
+        JOIN pg_namespace n ON t.relnamespace = n.oid
+        WHERE n.nspname = current_schema()
+          AND t.relname = 'email_otps'
+          AND c.contype = 'c'
+          AND pg_get_constraintdef(c.oid) LIKE ?
+        LIMIT 1
+        """,
+        ('%otp_type%',),
+    ).fetchone()
+
+    if row and row['condef'] and 'email_change' in row['condef']:
+        return
+
+    if row and row['conname']:
+        conname = row['conname'].replace('"', '""')
+        db.execute(f'ALTER TABLE email_otps DROP CONSTRAINT IF EXISTS "{conname}"')
+    else:
+        db.execute("ALTER TABLE email_otps DROP CONSTRAINT IF EXISTS email_otps_otp_type_check")
+
+    db.execute(
+        "ALTER TABLE email_otps ADD CONSTRAINT email_otps_otp_type_check "
+        "CHECK (otp_type IN ('registration', 'password_reset', 'email_change'))"
+    )
+
+
 def _migrate_existing_columns(db):
-    """Add new columns to existing tables if upgrading from a previous schema."""
+    """
+    Add new columns/tables/constraints to existing schemas safely and idempotently.
+    Fail-fast on required migration failures: rolls back and re-raises so startup
+    never reports healthy initialization with an incomplete schema.
+    """
     try:
         if is_postgres():
-            cur = db.execute("""
-                SELECT column_name FROM information_schema.columns 
-                WHERE table_name = 'users'
-            """)
-            user_cols = {row['column_name'] for row in cur.fetchall()}
+            user_cols = _pg_get_columns(db, 'users')
             if user_cols:
                 if 'status' not in user_cols:
                     db.execute("ALTER TABLE users ADD COLUMN status VARCHAR(20) NOT NULL DEFAULT 'approved'")
@@ -233,11 +297,8 @@ def _migrate_existing_columns(db):
                 if 'streak_days' not in user_cols:
                     db.execute("ALTER TABLE users ADD COLUMN streak_days INTEGER NOT NULL DEFAULT 0")
                 else:
-                    try:
-                        db.execute("ALTER TABLE users ALTER COLUMN streak_days SET DEFAULT 0")
-                        db.execute("UPDATE users SET streak_days = 0 WHERE streak_days IS NULL")
-                    except Exception:
-                        pass
+                    db.execute("ALTER TABLE users ALTER COLUMN streak_days SET DEFAULT 0")
+                    db.execute("UPDATE users SET streak_days = 0 WHERE streak_days IS NULL")
                 if 'last_active_date' not in user_cols:
                     db.execute("ALTER TABLE users ADD COLUMN last_active_date DATE DEFAULT NULL")
                 if 'last_login' not in user_cols:
@@ -245,87 +306,97 @@ def _migrate_existing_columns(db):
                 if 'is_active' not in user_cols:
                     db.execute("ALTER TABLE users ADD COLUMN is_active INTEGER NOT NULL DEFAULT 1")
                 else:
-                    try:
-                        db.execute("ALTER TABLE users ALTER COLUMN is_active SET DEFAULT 1")
-                        db.execute("UPDATE users SET is_active = 1 WHERE is_active IS NULL")
-                    except Exception:
-                        pass
+                    db.execute("ALTER TABLE users ALTER COLUMN is_active SET DEFAULT 1")
+                    db.execute("UPDATE users SET is_active = 1 WHERE is_active IS NULL")
+                if 'email_verified' not in user_cols:
+                    db.execute("ALTER TABLE users ADD COLUMN email_verified INTEGER NOT NULL DEFAULT 1")
+                else:
+                    db.execute("ALTER TABLE users ALTER COLUMN email_verified SET DEFAULT 1")
+                    db.execute("UPDATE users SET email_verified = 1 WHERE email_verified IS NULL")
+                if 'email_verified_at' not in user_cols:
+                    db.execute("ALTER TABLE users ADD COLUMN email_verified_at TIMESTAMP DEFAULT NULL")
+                if 'session_version' not in user_cols:
+                    db.execute("ALTER TABLE users ADD COLUMN session_version INTEGER NOT NULL DEFAULT 0")
+                else:
+                    db.execute("ALTER TABLE users ALTER COLUMN session_version SET DEFAULT 0")
+                    db.execute("UPDATE users SET session_version = 0 WHERE session_version IS NULL")
+                if 'pending_email' not in user_cols:
+                    db.execute("ALTER TABLE users ADD COLUMN pending_email VARCHAR(150) DEFAULT NULL")
+                if 'email_notifications_enabled' not in user_cols:
+                    db.execute("ALTER TABLE users ADD COLUMN email_notifications_enabled INTEGER NOT NULL DEFAULT 1")
+                else:
+                    db.execute("ALTER TABLE users ALTER COLUMN email_notifications_enabled SET DEFAULT 1")
+                    db.execute("UPDATE users SET email_notifications_enabled = 1 WHERE email_notifications_enabled IS NULL")
 
-            cur = db.execute("""
-                SELECT column_name FROM information_schema.columns 
-                WHERE table_name = 'courses'
-            """)
-            course_cols = {row['column_name'] for row in cur.fetchall()}
+            course_cols = _pg_get_columns(db, 'courses')
             if course_cols:
                 if 'approval_status' not in course_cols:
                     db.execute("ALTER TABLE courses ADD COLUMN approval_status VARCHAR(20) NOT NULL DEFAULT 'approved'")
                 else:
-                    try:
-                        db.execute("ALTER TABLE courses ALTER COLUMN approval_status SET DEFAULT 'approved'")
-                        db.execute("UPDATE courses SET approval_status = 'approved' WHERE approval_status IS NULL")
-                    except Exception:
-                        pass
+                    db.execute("ALTER TABLE courses ALTER COLUMN approval_status SET DEFAULT 'approved'")
+                    db.execute("UPDATE courses SET approval_status = 'approved' WHERE approval_status IS NULL")
                 if 'is_published' in course_cols:
-                    try:
-                        db.execute("ALTER TABLE courses ALTER COLUMN is_published SET DEFAULT 0")
-                    except Exception:
-                        pass
+                    db.execute("ALTER TABLE courses ALTER COLUMN is_published SET DEFAULT 0")
                 if 'rejection_reason' not in course_cols:
                     db.execute("ALTER TABLE courses ADD COLUMN rejection_reason TEXT DEFAULT NULL")
 
-            cur = db.execute("""
-                SELECT column_name FROM information_schema.columns 
-                WHERE table_name = 'learning_progress'
-            """)
-            lp_cols = {row['column_name'] for row in cur.fetchall()}
+            lp_cols = _pg_get_columns(db, 'learning_progress')
             if lp_cols and 'is_completed' in lp_cols:
-                try:
-                    db.execute("ALTER TABLE learning_progress ALTER COLUMN is_completed SET DEFAULT 0")
-                    db.execute("UPDATE learning_progress SET is_completed = 0 WHERE is_completed IS NULL")
-                except Exception:
-                    pass
+                db.execute("ALTER TABLE learning_progress ALTER COLUMN is_completed SET DEFAULT 0")
+                db.execute("UPDATE learning_progress SET is_completed = 0 WHERE is_completed IS NULL")
 
-            cur = db.execute("""
-                SELECT column_name FROM information_schema.columns 
-                WHERE table_name = 'recommendations'
-            """)
-            rec_cols = {row['column_name'] for row in cur.fetchall()}
+            rec_cols = _pg_get_columns(db, 'recommendations')
             if rec_cols and 'is_dismissed' in rec_cols:
-                try:
-                    db.execute("ALTER TABLE recommendations ALTER COLUMN is_dismissed SET DEFAULT 0")
-                    db.execute("UPDATE recommendations SET is_dismissed = 0 WHERE is_dismissed IS NULL")
-                except Exception:
-                    pass
+                db.execute("ALTER TABLE recommendations ALTER COLUMN is_dismissed SET DEFAULT 0")
+                db.execute("UPDATE recommendations SET is_dismissed = 0 WHERE is_dismissed IS NULL")
 
-            cur = db.execute("""
-                SELECT column_name FROM information_schema.columns 
-                WHERE table_name = 'email_otps'
-            """)
-            otp_cols = {row['column_name'] for row in cur.fetchall()}
+            otp_cols = _pg_get_columns(db, 'email_otps')
             if otp_cols:
                 if 'attempts' in otp_cols:
-                    try:
-                        db.execute("ALTER TABLE email_otps ALTER COLUMN attempts SET DEFAULT 0")
-                        db.execute("UPDATE email_otps SET attempts = 0 WHERE attempts IS NULL")
-                    except Exception:
-                        pass
+                    db.execute("ALTER TABLE email_otps ALTER COLUMN attempts SET DEFAULT 0")
+                    db.execute("UPDATE email_otps SET attempts = 0 WHERE attempts IS NULL")
                 if 'max_attempts' in otp_cols:
-                    try:
-                        db.execute("ALTER TABLE email_otps ALTER COLUMN max_attempts SET DEFAULT 5")
-                        db.execute("UPDATE email_otps SET max_attempts = 5 WHERE max_attempts IS NULL")
-                    except Exception:
-                        pass
+                    db.execute("ALTER TABLE email_otps ALTER COLUMN max_attempts SET DEFAULT 5")
+                    db.execute("UPDATE email_otps SET max_attempts = 5 WHERE max_attempts IS NULL")
                 if 'is_used' in otp_cols:
-                    try:
-                        db.execute("ALTER TABLE email_otps ALTER COLUMN is_used SET DEFAULT 0")
-                        db.execute("UPDATE email_otps SET is_used = 0 WHERE is_used IS NULL")
-                    except Exception:
-                        pass
+                    db.execute("ALTER TABLE email_otps ALTER COLUMN is_used SET DEFAULT 0")
+                    db.execute("UPDATE email_otps SET is_used = 0 WHERE is_used IS NULL")
                 if 'otp_type' in otp_cols:
-                    try:
-                        db.execute("ALTER TABLE email_otps ALTER COLUMN otp_type SET DEFAULT 'registration'")
-                    except Exception:
-                        pass
+                    db.execute("ALTER TABLE email_otps ALTER COLUMN otp_type SET DEFAULT 'registration'")
+                    _pg_ensure_email_otp_check_constraint(db)
+
+            # Ensure password_reset_tokens and system_settings exist with safe defaults
+            db.execute("""
+                CREATE TABLE IF NOT EXISTS password_reset_tokens (
+                    id SERIAL PRIMARY KEY,
+                    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                    token_hash VARCHAR(128) NOT NULL UNIQUE,
+                    expires_at TIMESTAMP NOT NULL,
+                    is_used INTEGER NOT NULL DEFAULT 0,
+                    ip_address VARCHAR(45) DEFAULT NULL,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    used_at TIMESTAMP DEFAULT NULL
+                )
+            """)
+            db.execute("""
+                CREATE TABLE IF NOT EXISTS system_settings (
+                    key VARCHAR(100) PRIMARY KEY,
+                    value TEXT NOT NULL,
+                    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    updated_by INTEGER REFERENCES users(id) ON DELETE SET NULL
+                )
+            """)
+
+            # Seed default system settings non-destructively (no RETURNING id; table PK is `key`)
+            for k, v in (
+                ('registration_enabled', '1'),
+                ('otp_expiry_minutes', '5'),
+                ('otp_cooldown_seconds', '60'),
+            ):
+                db.execute(
+                    "INSERT INTO system_settings (key, value) VALUES (?, ?) ON CONFLICT (key) DO NOTHING",
+                    (k, v)
+                )
 
             db.commit()
         else:
@@ -345,8 +416,17 @@ def _migrate_existing_columns(db):
                     db.execute("ALTER TABLE users ADD COLUMN last_login TIMESTAMP DEFAULT NULL")
                 if 'is_active' not in user_cols:
                     db.execute("ALTER TABLE users ADD COLUMN is_active INTEGER NOT NULL DEFAULT 1")
+                if 'email_verified' not in user_cols:
+                    db.execute("ALTER TABLE users ADD COLUMN email_verified INTEGER NOT NULL DEFAULT 1")
+                if 'email_verified_at' not in user_cols:
+                    db.execute("ALTER TABLE users ADD COLUMN email_verified_at TIMESTAMP DEFAULT NULL")
+                if 'session_version' not in user_cols:
+                    db.execute("ALTER TABLE users ADD COLUMN session_version INTEGER NOT NULL DEFAULT 0")
+                if 'pending_email' not in user_cols:
+                    db.execute("ALTER TABLE users ADD COLUMN pending_email TEXT DEFAULT NULL")
+                if 'email_notifications_enabled' not in user_cols:
+                    db.execute("ALTER TABLE users ADD COLUMN email_notifications_enabled INTEGER NOT NULL DEFAULT 1")
 
-            # Check courses table columns
             cur = db.execute("PRAGMA table_info(courses)")
             course_cols = {row['name'] for row in cur.fetchall()}
             if course_cols:
@@ -355,7 +435,6 @@ def _migrate_existing_columns(db):
                 if 'rejection_reason' not in course_cols:
                     db.execute("ALTER TABLE courses ADD COLUMN rejection_reason TEXT DEFAULT NULL")
 
-            # Check email_otps table columns
             cur = db.execute("PRAGMA table_info(email_otps)")
             otp_cols = {row['name'] for row in cur.fetchall()}
             if otp_cols:
@@ -366,21 +445,102 @@ def _migrate_existing_columns(db):
                 if 'is_used' not in otp_cols:
                     db.execute("ALTER TABLE email_otps ADD COLUMN is_used INTEGER NOT NULL DEFAULT 0")
 
+            # Commit pending ALTER TABLE statements BEFORE toggling PRAGMA foreign_keys
+            db.commit()
+
+            # Upgrade SQLite CHECK constraint on email_otps.otp_type if needed to allow 'email_change'
+            if otp_cols:
+                tbl_row = db.execute(
+                    "SELECT sql FROM sqlite_master WHERE type='table' AND name='email_otps'"
+                ).fetchone()
+                if tbl_row and tbl_row['sql'] and 'email_change' not in tbl_row['sql']:
+                    # Ensure no active transaction before changing PRAGMA foreign_keys
+                    db.commit()
+                    db.execute("PRAGMA foreign_keys = OFF")
+                    try:
+                        db.execute("BEGIN")
+                        db.execute("""
+                            CREATE TABLE email_otps_new (
+                                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                                user_id INTEGER,
+                                email TEXT NOT NULL,
+                                otp_code_hash TEXT NOT NULL,
+                                otp_type TEXT NOT NULL CHECK (otp_type IN ('registration', 'password_reset', 'email_change')),
+                                expires_at TIMESTAMP NOT NULL,
+                                attempts INTEGER NOT NULL DEFAULT 0,
+                                max_attempts INTEGER NOT NULL DEFAULT 5,
+                                is_used INTEGER NOT NULL DEFAULT 0,
+                                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                                FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+                            )
+                        """)
+                        db.execute("""
+                            INSERT INTO email_otps_new (id, user_id, email, otp_code_hash, otp_type, expires_at, attempts, max_attempts, is_used, created_at)
+                            SELECT id, user_id, email, otp_code_hash, otp_type, expires_at, attempts, max_attempts, is_used, created_at
+                            FROM email_otps
+                        """)
+                        db.execute("DROP TABLE email_otps")
+                        db.execute("ALTER TABLE email_otps_new RENAME TO email_otps")
+                        db.execute("CREATE INDEX IF NOT EXISTS idx_email_otps_email ON email_otps(email)")
+                        db.commit()
+                    except Exception:
+                        db.rollback()
+                        raise
+                    finally:
+                        db.execute("PRAGMA foreign_keys = ON")
+
+            # Ensure password_reset_tokens and system_settings tables exist (SQLite)
+            if user_cols:
+                db.execute("""
+                    CREATE TABLE IF NOT EXISTS password_reset_tokens (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        user_id INTEGER NOT NULL,
+                        token_hash TEXT NOT NULL UNIQUE,
+                        expires_at TIMESTAMP NOT NULL,
+                        is_used INTEGER NOT NULL DEFAULT 0,
+                        ip_address TEXT DEFAULT NULL,
+                        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                        used_at TIMESTAMP DEFAULT NULL,
+                        FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+                    )
+                """)
+                db.execute("CREATE INDEX IF NOT EXISTS idx_password_reset_tokens_user ON password_reset_tokens(user_id)")
+                db.execute("""
+                    CREATE TABLE IF NOT EXISTS system_settings (
+                        key TEXT PRIMARY KEY,
+                        value TEXT NOT NULL,
+                        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                        updated_by INTEGER DEFAULT NULL,
+                        FOREIGN KEY (updated_by) REFERENCES users(id) ON DELETE SET NULL
+                    )
+                """)
+                for k, v in (
+                    ('registration_enabled', '1'),
+                    ('otp_expiry_minutes', '5'),
+                    ('otp_cooldown_seconds', '60'),
+                ):
+                    db.execute(
+                        "INSERT OR IGNORE INTO system_settings (key, value) VALUES (?, ?)",
+                        (k, v)
+                    )
+
             db.commit()
     except Exception as err:
         try:
             db.rollback()
         except Exception:
             pass
-        print(f"[DB Migration Warning] {err}")
+        print(f"[DB Migration Error] {err}")
+        raise
 
 
 def init_db(app=None):
     """
-    Initialise the database by creating all tables and running column migrations.
-    For PostgreSQL: uses SQLAlchemy models to ensure clean DDL with serial IDs,
-    creates required indexes, and executes column migrations.
-    For SQLite: executes schema.sql and runs column migrations.
+    Initialise the database by creating all tables, migrating existing columns,
+    and creating indexes in the correct order.
+    For PostgreSQL: serialized with a session-level pg_advisory_lock across
+    concurrent Gunicorn workers; index creation runs AFTER column migrations.
+    For SQLite: migrates existing tables first, executes schema.sql, then commits.
     """
     if app is None:
         app = current_app._get_current_object()
@@ -388,60 +548,86 @@ def init_db(app=None):
     with app.app_context():
         if is_postgres():
             from database.models import db as sa_db
-            sa_db.create_all()
             db = get_db()
-            for idx_sql in POSTGRES_INDEXES:
-                try:
+            lock_acquired = False
+            try:
+                db.execute("SELECT pg_advisory_lock(?)", (PG_MIGRATION_ADVISORY_LOCK_ID,))
+                lock_acquired = True
+                # Commit so lock acquisition sits cleanly outside DDL transaction
+                db.commit()
+
+                # 1. Create any completely missing tables via SQLAlchemy ORM
+                sa_db.create_all()
+
+                # 2. Add missing columns, constraints, and non-destructive defaults BEFORE indexes
+                _migrate_existing_columns(db)
+
+                # 3. Create indexes strictly after required columns exist
+                for idx_sql in POSTGRES_INDEXES:
                     db.execute(idx_sql)
-                except Exception as e:
+                db.commit()
+            except Exception:
+                try:
+                    db.rollback()
+                except Exception:
                     pass
-            _migrate_existing_columns(db)
-            db.commit()
-            close_db()
+                raise
+            finally:
+                if lock_acquired:
+                    try:
+                        db.rollback()
+                    except Exception:
+                        pass
+                    try:
+                        db.execute("SELECT pg_advisory_unlock(?)", (PG_MIGRATION_ADVISORY_LOCK_ID,))
+                        db.commit()
+                    except Exception:
+                        pass
+                close_db()
         else:
             schema_path = os.path.join(os.path.dirname(__file__), 'schema.sql')
             db = get_db()
-            _migrate_existing_columns(db)
-            with open(schema_path, 'r') as f:
-                db.executescript(f.read())
-            _migrate_existing_columns(db)
-            db.commit()
-            close_db()
+            try:
+                existing_users = db.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table' AND name='users'"
+                ).fetchone()
+                if existing_users:
+                    _migrate_existing_columns(db)
+                with open(schema_path, 'r') as f:
+                    db.executescript(f.read())
+                if not existing_users:
+                    _migrate_existing_columns(db)
+                db.commit()
+            finally:
+                close_db()
 
 
 def ensure_database_initialized(app):
     """
-    Ensure all database tables exist and are properly migrated.
-    Executed once during application startup in an app context.
-    Safe, idempotent, and non-destructive:
-    - Never drops existing tables or deletes existing data.
-    - Creates missing tables with proper constraints and indexes.
-    - Runs column migrations if upgrading from an older schema.
-    - Automatically seeds initial accounts if the database is completely empty.
+    Ensure all database tables exist and are properly migrated on startup.
+    Safe, idempotent, non-destructive, and fail-fast on migration errors.
+    Only seeds initial data automatically when the database is empty (or missing courses).
     """
     if app.config.get('TESTING'):
-        # In test environments, test fixtures manage their own table lifecycle
         return
 
     with app.app_context():
         try:
             init_db(app)
 
-            # Ensure essential courses and curriculum exist safely and idempotently
-            try:
-                course_check = query_db("SELECT COUNT(*) as cnt FROM courses", one=True)
-                user_check = query_db("SELECT COUNT(*) as cnt FROM users", one=True)
-                if not course_check or course_check['cnt'] == 0 or not user_check or user_check['cnt'] == 0:
-                    print("[INFO] Restoring missing courses and curriculum...")
-                    from database.seed import seed_all
-                    seed_all(app)
-                    print("[INFO] Courses and demonstration curriculum restored successfully.")
-                else:
-                    # Idempotent verification to ensure all core courses are published
-                    from database.seed import seed_all
-                    seed_all(app)
-            except Exception as seed_err:
-                print(f"[DB Warning] Course restoration check notice: {seed_err}")
+            course_check = query_db("SELECT COUNT(*) as cnt FROM courses", one=True)
+            user_check = query_db("SELECT COUNT(*) as cnt FROM users", one=True)
+            needs_seed = (
+                not course_check
+                or course_check['cnt'] == 0
+                or not user_check
+                or user_check['cnt'] == 0
+            )
+            if needs_seed:
+                print("[INFO] Database empty — seeding initial courses and curriculum...")
+                from database.seed import seed_all
+                seed_all(app)
+                print("[INFO] Initial courses and curriculum seeded successfully.")
 
             print("[INFO] Database initialization and schema verification complete.")
         except Exception as err:

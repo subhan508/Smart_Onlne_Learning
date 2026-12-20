@@ -1,0 +1,84 @@
+{% extends "base.html" %}
+{% block title %}Authentication Activity{% endblock %}
+
+{% block content %}
+<div class="container py-3">
+    <div class="dashboard-header fade-in d-flex flex-wrap justify-content-between align-items-center gap-2">
+        <div>
+            <h1><i class="bi bi-shield-check me-2" style="color: var(--accent);"></i>Authentication Activity</h1>
+            <p class="subtitle mb-0">Read-only security and administrative audit log (no passwords, OTPs, or reset tokens are ever stored).</p>
+        </div>
+        <a href="{{ url_for('admin.manage_users') }}" class="btn btn-glass btn-sm">
+            <i class="bi bi-people me-1"></i>Manage Users
+        </a>
+    </div>
+
+    <div class="glass-card mb-4">
+        <div class="card-body">
+            <form method="GET" class="row g-3 align-items-end">
+                <div class="col-md-5">
+                    <label for="search" class="form-label">Search</label>
+                    <input type="text" class="form-control" id="search" name="search"
+                           value="{{ search }}" placeholder="Email, IP address, or details">
+                </div>
+                <div class="col-md-4">
+                    <label for="action" class="form-label">Event Type</label>
+                    <select class="form-select" id="action" name="action">
+                        <option value="">All Events</option>
+                        {% for act in distinct_actions %}
+                        <option value="{{ act }}" {% if action_filter == act %}selected{% endif %}>{{ act }}</option>
+                        {% endfor %}
+                    </select>
+                </div>
+                <div class="col-md-3">
+                    <button type="submit" class="btn btn-primary-gradient w-100">
+                        <i class="bi bi-filter me-1"></i>Filter
+                    </button>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <div class="glass-card">
+        <div class="card-body p-0">
+            <div class="table-responsive">
+                <table class="table table-glass mb-0 small">
+                    <thead>
+                        <tr>
+                            <th>Timestamp (UTC)</th>
+                            <th>Event</th>
+                            <th>Actor</th>
+                            <th>Target</th>
+                            <th>Details</th>
+                            <th>IP</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for ev in events %}
+                        <tr>
+                            <td class="text-muted text-nowrap">{{ ev.created_at }}</td>
+                            <td><span class="badge bg-primary bg-opacity-25 text-light">{{ ev.action }}</span></td>
+                            <td>
+                                {% if ev.actor_email %}
+                                    <div>{{ ev.actor_name }}</div>
+                                    <div class="text-muted">{{ ev.actor_email }}</div>
+                                {% else %}
+                                    <span class="text-muted">—</span>
+                                {% endif %}
+                            </td>
+                            <td class="text-muted">{{ ev.target_type or '—' }}{% if ev.target_id %} #{{ ev.target_id }}{% endif %}</td>
+                            <td class="text-muted">{{ ev.details or '—' }}</td>
+                            <td class="text-muted text-nowrap">{{ ev.ip_address or '—' }}</td>
+                        </tr>
+                        {% else %}
+                        <tr>
+                            <td colspan="6" class="text-center text-muted py-4">No matching audit events found.</td>
+                        </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    </div>
+</div>
+{% endblock %}

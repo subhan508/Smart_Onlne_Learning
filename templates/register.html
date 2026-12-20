@@ -12,7 +12,13 @@
             <p class="auth-subtitle">Join SmartLearn and start your personalized learning journey</p>
         </div>
 
-        <form method="POST" action="{{ url_for('auth.register') }}" id="registerForm">
+        {% if registration_open is defined and not registration_open %}
+        <div class="alert alert-warning glass-alert mb-4" role="alert">
+            <i class="bi bi-pause-circle-fill me-2"></i>
+            New account registrations are currently paused by the administrator. Please check back later.
+        </div>
+        {% else %}
+        <form method="POST" action="{{ url_for('auth.register') }}" id="registerForm" data-loading-form>
             <div class="mb-3">
                 <label for="name" class="form-label">Full Name</label>
                 <div class="input-group">
@@ -29,7 +35,7 @@
                     <span class="input-group-text"><i class="bi bi-envelope"></i></span>
                     <input type="email" class="form-control" id="email" name="email"
                            placeholder="you@example.com"
-                           value="{{ email if email else '' }}" required>
+                           value="{{ email if email else '' }}" required autocomplete="email">
                 </div>
             </div>
 
@@ -39,7 +45,7 @@
                     <span class="input-group-text"><i class="bi bi-mortarboard"></i></span>
                     <select class="form-select" id="role" name="role" required>
                         <option value="student" {% if role == 'student' %}selected{% endif %}>Student</option>
-                        <option value="teacher" {% if role == 'teacher' %}selected{% endif %}>Teacher</option>
+                        <option value="teacher" {% if role == 'teacher' %}selected{% endif %}>Teacher (requires admin approval)</option>
                     </select>
                 </div>
             </div>
@@ -49,7 +55,10 @@
                 <div class="input-group">
                     <span class="input-group-text"><i class="bi bi-lock"></i></span>
                     <input type="password" class="form-control" id="password" name="password"
-                           placeholder="At least 8 characters" required minlength="8">
+                           placeholder="At least 8 characters" required minlength="8" autocomplete="new-password">
+                    <button class="btn btn-outline-secondary" type="button" data-toggle-password="password" aria-label="Show password">
+                        <i class="bi bi-eye"></i>
+                    </button>
                 </div>
                 <div class="form-text small text-muted">
                     Must be 8+ chars with uppercase, lowercase, digit, and symbol.
@@ -61,15 +70,19 @@
                 <div class="input-group">
                     <span class="input-group-text"><i class="bi bi-lock-fill"></i></span>
                     <input type="password" class="form-control" id="confirm_password" name="confirm_password"
-                           placeholder="Repeat your password" required minlength="8">
+                           placeholder="Repeat your password" required minlength="8" autocomplete="new-password">
+                    <button class="btn btn-outline-secondary" type="button" data-toggle-password="confirm_password" aria-label="Show password">
+                        <i class="bi bi-eye"></i>
+                    </button>
                 </div>
                 <div class="invalid-feedback" id="passwordMismatch">Passwords do not match.</div>
             </div>
 
-            <button type="submit" class="btn btn-primary-gradient w-100 py-2 mb-3" id="registerBtn">
+            <button type="submit" class="btn btn-primary-gradient w-100 py-2 mb-3" id="registerBtn" data-loading-text="Creating account...">
                 <i class="bi bi-person-plus me-2"></i>Create Account
             </button>
         </form>
+        {% endif %}
 
         <div class="text-center">
             <p class="text-muted small mb-2">Already have an account?</p>
@@ -79,29 +92,30 @@
         </div>
     </div>
 </div>
-
 {% endblock %}
 
 {% block extra_scripts %}
 <script>
-    // Client-side password match validation
     const form = document.getElementById('registerForm');
-    const pw = document.getElementById('password');
-    const cpw = document.getElementById('confirm_password');
+    if (form) {
+        const pw = document.getElementById('password');
+        const cpw = document.getElementById('confirm_password');
+        const mismatch = document.getElementById('passwordMismatch');
 
-    form.addEventListener('submit', function(e) {
-        if (pw.value !== cpw.value) {
-            e.preventDefault();
-            cpw.classList.add('is-invalid');
-            document.getElementById('passwordMismatch').style.display = 'block';
-        }
-    });
+        form.addEventListener('submit', function(e) {
+            if (pw.value !== cpw.value) {
+                e.preventDefault();
+                cpw.classList.add('is-invalid');
+                mismatch.style.display = 'block';
+            }
+        });
 
-    cpw.addEventListener('input', function() {
-        if (pw.value === cpw.value) {
-            cpw.classList.remove('is-invalid');
-            document.getElementById('passwordMismatch').style.display = 'none';
-        }
-    });
+        cpw.addEventListener('input', function() {
+            if (pw.value === cpw.value) {
+                cpw.classList.remove('is-invalid');
+                mismatch.style.display = 'none';
+            }
+        });
+    }
 </script>
 {% endblock %}

@@ -6,7 +6,7 @@ Registers all blueprints, initializes database, and configures sessions.
 """
 
 import os
-from flask import Flask, redirect, url_for, render_template
+from flask import Flask, redirect, url_for, render_template, session
 from flask_login import LoginManager, current_user
 from config import Config
 from database.database import get_db, close_db, init_db
@@ -68,6 +68,11 @@ def create_app(config_class=Config):
             self.status = user_row['status'] if 'status' in keys else 'approved'
             self.rejection_reason = user_row['rejection_reason'] if 'rejection_reason' in keys else None
             self.is_active_user = user_row['is_active']
+            self.email_verified = bool(user_row['email_verified']) if 'email_verified' in keys and user_row['email_verified'] is not None else True
+            self.email_verified_at = user_row['email_verified_at'] if 'email_verified_at' in keys else None
+            self.session_version = int(user_row['session_version']) if 'session_version' in keys and user_row['session_version'] is not None else 0
+            self.pending_email = user_row['pending_email'] if 'pending_email' in keys else None
+            self.email_notifications_enabled = bool(user_row['email_notifications_enabled']) if 'email_notifications_enabled' in keys and user_row['email_notifications_enabled'] is not None else True
 
         @property
         def is_authenticated(self):
@@ -93,11 +98,20 @@ def create_app(config_class=Config):
 
     @login_manager.user_loader
     def load_user(user_id):
-        """Load user by ID for Flask-Login session management."""
+        """Load user by ID for Flask-Login session management with session_version enforcement."""
         row = query_db('SELECT * FROM users WHERE id = ?', [user_id], one=True)
-        if row:
-            return User(row)
-        return None
+        if not row:
+            return None
+        user = User(row)
+        # Reject deactivated users or sessions invalidated via password reset / logout-all
+        if not user.is_active:
+            return None
+        sess_ver = session.get('session_version')
+        if sess_ver is not None and int(sess_ver) != user.session_version:
+            return None
+        if sess_ver is None and user.session_version > 0:
+            return None
+        return user
 
     # -----------------------------------------------------------------------
     # Register Blueprints
@@ -108,8 +122,10 @@ def create_app(config_class=Config):
     from routes.admin import admin_bp
     from routes.learning import learning_bp
     from routes.api import api_bp
+    from routes.settings import settings_bp
 
     app.register_blueprint(auth_bp)
+    app.register_blueprint(settings_bp)
     app.register_blueprint(student_bp, url_prefix='/student')
     app.register_blueprint(teacher_bp, url_prefix='/teacher')
     app.register_blueprint(admin_bp, url_prefix='/admin')

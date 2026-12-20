@@ -14,6 +14,11 @@ CREATE TABLE IF NOT EXISTS users (
     status VARCHAR(20) NOT NULL DEFAULT 'approved' CHECK (status IN ('unverified', 'pending_approval', 'approved', 'rejected', 'suspended')),
     rejection_reason TEXT DEFAULT NULL,
     is_active INTEGER NOT NULL DEFAULT 1,
+    email_verified INTEGER NOT NULL DEFAULT 1,
+    email_verified_at TIMESTAMP DEFAULT NULL,
+    session_version INTEGER NOT NULL DEFAULT 0,
+    pending_email VARCHAR(150) DEFAULT NULL,
+    email_notifications_enabled INTEGER NOT NULL DEFAULT 1,
     profile_image VARCHAR(255) DEFAULT NULL,
     streak_days INTEGER NOT NULL DEFAULT 0,
     last_active_date DATE DEFAULT NULL,
@@ -27,7 +32,7 @@ CREATE TABLE IF NOT EXISTS email_otps (
     user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
     email VARCHAR(150) NOT NULL,
     otp_code_hash VARCHAR(255) NOT NULL,
-    otp_type VARCHAR(30) NOT NULL CHECK (otp_type IN ('registration', 'password_reset')),
+    otp_type VARCHAR(30) NOT NULL CHECK (otp_type IN ('registration', 'password_reset', 'email_change')),
     expires_at TIMESTAMP NOT NULL,
     attempts INTEGER NOT NULL DEFAULT 0,
     max_attempts INTEGER NOT NULL DEFAULT 5,
@@ -193,10 +198,32 @@ CREATE TABLE IF NOT EXISTS certificates (
     CONSTRAINT uq_student_course_certificate UNIQUE (student_id, course_id)
 );
 
+-- Password reset tokens table (stores SHA-256 hashes only)
+CREATE TABLE IF NOT EXISTS password_reset_tokens (
+    id SERIAL PRIMARY KEY,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    token_hash VARCHAR(128) NOT NULL UNIQUE,
+    expires_at TIMESTAMP NOT NULL,
+    is_used INTEGER NOT NULL DEFAULT 0,
+    ip_address VARCHAR(45) DEFAULT NULL,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    used_at TIMESTAMP DEFAULT NULL
+);
+
+-- System settings table (non-secret runtime authentication settings)
+CREATE TABLE IF NOT EXISTS system_settings (
+    key VARCHAR(100) PRIMARY KEY,
+    value TEXT NOT NULL,
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_by INTEGER REFERENCES users(id) ON DELETE SET NULL
+);
+
 -- Indexes for optimal query performance
 CREATE INDEX IF NOT EXISTS idx_users_email ON users(email);
 CREATE INDEX IF NOT EXISTS idx_users_status ON users(status);
+CREATE INDEX IF NOT EXISTS idx_users_email_verified ON users(email_verified);
 CREATE INDEX IF NOT EXISTS idx_email_otps_email ON email_otps(email);
+CREATE INDEX IF NOT EXISTS idx_password_reset_tokens_user ON password_reset_tokens(user_id);
 CREATE INDEX IF NOT EXISTS idx_emotion_logs_student ON emotion_logs(student_id);
 CREATE INDEX IF NOT EXISTS idx_emotion_logs_timestamp ON emotion_logs(timestamp);
 CREATE INDEX IF NOT EXISTS idx_quiz_attempts_student ON quiz_attempts(student_id);
