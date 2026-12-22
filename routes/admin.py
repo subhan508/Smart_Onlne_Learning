@@ -4,9 +4,11 @@ password-reset initiation, authentication audit logs, system auth settings, and 
 All routes enforce active, approved administrator access via routes.auth.admin_required.
 """
 
-from flask import Blueprint, render_template, request, redirect, url_for, flash, current_app
+import hmac
+import secrets
+from flask import Blueprint, render_template, request, redirect, url_for, flash, current_app, session
 from flask_login import current_user
-from database.database import query_db, execute_db
+from database.database import get_db, query_db, execute_db, is_postgres
 from routes.auth import admin_required
 from services.otp_service import create_and_send_otp
 from services.password_reset_service import create_and_send_reset_token
@@ -24,11 +26,45 @@ from services.audit_service import log_auth_event, utcnow_naive
 admin_bp = Blueprint('admin', __name__)
 
 
-def _count_active_admins():
-    row = query_db(
-        "SELECT COUNT(*) as cnt FROM users WHERE role = 'admin' AND is_active = 1 AND status = 'approved'",
-        one=True,
-    )
+PG_ADMIN_ROLE_LOCK_ID = 7391845202
+
+
+def _get_role_csrf_token():
+    """Return a session-scoped CSRF token for admin role-change POST actions."""
+    token = session.get('_admin_role_csrf')
+    if not token:
+        token = secrets.token_urlsafe(32)
+        session['_admin_role_csrf'] = token
+    return token
+
+
+def _validate_role_csrf_token():
+    """Constant-time validation of the submitted CSRF token against the session."""
+    expected = session.get('_admin_role_csrf') or ''
+    submitted = request.form.get('csrf_token', '') or request.headers.get('X-CSRF-Token', '')
+    return bool(expected and submitted and hmac.compare_digest(expected, submitted))
+
+
+def _begin_role_change_lock(db):
+    """
+    Acquire a transaction-scoped lock so concurrent role promotions/demotions
+    cannot race past the last-active-administrator check.
+    - PostgreSQL: pg_advisory_xact_lock (auto-released on commit/rollback).
+    - SQLite: BEGIN IMMEDIATE (acquires write lock before reading admin count).
+    """
+    if is_postgres():
+        db.execute('SELECT pg_advisory_xact_lock(?)', (PG_ADMIN_ROLE_LOCK_ID,))
+    else:
+        db.commit()
+        db.execute('BEGIN IMMEDIATE')
+
+
+def _count_active_admins(db=None):
+    sql = "SELECT COUNT(*) as cnt FROM users WHERE role = 'admin' AND is_active = 1 AND status = 'approved'"
+    if db is not None:
+        row = db.execute(sql).fetchone()
+    else:
+        row = query_db(sql, one=True)
     return int(row['cnt']) if row and row['cnt'] is not None else 0
 
 
@@ -140,7 +176,146 @@ def manage_users():
         status_filter=status_filter,
         search=search,
         pending_teachers_count=pending_teachers_count,
+        role_csrf_token=_get_role_csrf_token(),
     )
+
+
+@admin_bp.route('/users/<int:user_id>/promote-admin', methods=['POST'])
+@admin_required
+def promote_to_admin(user_id):
+    """Promote an active, approved, email-verified user to administrator."""
+    if not _validate_role_csrf_token():
+        flash('Invalid or missing security token. Please refresh the page and try again.', 'danger')
+        return 'Invalid or missing CSRF token.', 403
+
+    db = get_db()
+    select_user_sql = 'SELECT * FROM users WHERE id = ? FOR UPDATE' if is_postgres() else 'SELECT * FROM users WHERE id = ?'
+    committed = False
+    old_role = None
+    target_email = None
+    target_name = None
+
+    try:
+        _begin_role_change_lock(db)
+        user = db.execute(select_user_sql, [user_id]).fetchone()
+        if not user:
+            db.rollback()
+            flash('User not found.', 'danger')
+            return redirect(url_for('admin.manage_users'))
+
+        if user['role'] == 'admin':
+            db.rollback()
+            flash(f'"{user["name"]}" is already an administrator.', 'info')
+            return redirect(url_for('admin.manage_users'))
+
+        if not bool(int(user['email_verified'] if user['email_verified'] is not None else 0)):
+            db.rollback()
+            flash('Only users with a verified email address can be promoted to administrator.', 'warning')
+            return redirect(url_for('admin.manage_users'))
+
+        if not bool(user['is_active']) or user['status'] != 'approved':
+            db.rollback()
+            flash('Only active, approved accounts can be promoted to administrator.', 'warning')
+            return redirect(url_for('admin.manage_users'))
+
+        old_role = user['role']
+        target_email = user['email']
+        target_name = user['name']
+
+        db.execute(
+            "UPDATE users SET role = 'admin', session_version = COALESCE(session_version, 0) + 1 WHERE id = ?",
+            [user_id],
+        )
+        db.commit()
+        committed = True
+    except Exception:
+        try:
+            db.rollback()
+        except Exception:
+            pass
+        flash('Could not complete role promotion. Please try again.', 'danger')
+        return redirect(url_for('admin.manage_users'))
+
+    if committed:
+        log_auth_event(
+            'admin_user_promoted',
+            user_id=current_user.id,
+            target_type='user',
+            target_id=user_id,
+            details=f"old_role={old_role};new_role=admin;target_email={target_email}",
+        )
+        flash(f'Promoted "{target_name}" from {old_role} to admin. They must sign in again.', 'success')
+    return redirect(url_for('admin.manage_users'))
+
+
+@admin_bp.route('/users/<int:user_id>/demote-admin', methods=['POST'])
+@admin_required
+def demote_admin(user_id):
+    """Demote an administrator to student or teacher, protecting self and last active admin."""
+    if not _validate_role_csrf_token():
+        flash('Invalid or missing security token. Please refresh the page and try again.', 'danger')
+        return 'Invalid or missing CSRF token.', 403
+
+    target_role = request.form.get('target_role', '').strip().lower()
+    if target_role not in ('student', 'teacher'):
+        flash('Invalid target role. Administrators can only be demoted to student or teacher.', 'danger')
+        return redirect(url_for('admin.manage_users'))
+
+    if user_id == current_user.id:
+        flash('You cannot demote your own administrator account.', 'warning')
+        return redirect(url_for('admin.manage_users'))
+
+    db = get_db()
+    select_user_sql = 'SELECT * FROM users WHERE id = ? FOR UPDATE' if is_postgres() else 'SELECT * FROM users WHERE id = ?'
+    committed = False
+    target_email = None
+    target_name = None
+
+    try:
+        _begin_role_change_lock(db)
+        user = db.execute(select_user_sql, [user_id]).fetchone()
+        if not user:
+            db.rollback()
+            flash('User not found.', 'danger')
+            return redirect(url_for('admin.manage_users'))
+
+        if user['role'] != 'admin':
+            db.rollback()
+            flash(f'"{user["name"]}" is not an administrator.', 'info')
+            return redirect(url_for('admin.manage_users'))
+
+        if bool(user['is_active']) and user['status'] == 'approved' and _count_active_admins(db) <= 1:
+            db.rollback()
+            flash('Cannot demote the last active administrator account.', 'danger')
+            return redirect(url_for('admin.manage_users'))
+
+        target_email = user['email']
+        target_name = user['name']
+
+        db.execute(
+            'UPDATE users SET role = ?, session_version = COALESCE(session_version, 0) + 1 WHERE id = ?',
+            [target_role, user_id],
+        )
+        db.commit()
+        committed = True
+    except Exception:
+        try:
+            db.rollback()
+        except Exception:
+            pass
+        flash('Could not complete role demotion. Please try again.', 'danger')
+        return redirect(url_for('admin.manage_users'))
+
+    if committed:
+        log_auth_event(
+            'admin_user_demoted',
+            user_id=current_user.id,
+            target_type='user',
+            target_id=user_id,
+            details=f"old_role=admin;new_role={target_role};target_email={target_email}",
+        )
+        flash(f'Demoted "{target_name}" from admin to {target_role}. Their active sessions were revoked.', 'success')
+    return redirect(url_for('admin.manage_users'))
 
 
 @admin_bp.route('/users/<int:user_id>/toggle', methods=['POST'])

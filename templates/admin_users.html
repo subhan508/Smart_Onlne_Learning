@@ -153,6 +153,47 @@
                                     </form>
                                     {% endif %}
 
+                                    {% if user.role != 'admin' and user.email_verified and user.is_active and user.status == 'approved' %}
+                                    <form method="POST" action="{{ url_for('admin.promote_to_admin', user_id=user.id) }}" class="d-inline">
+                                        <input type="hidden" name="csrf_token" value="{{ role_csrf_token }}">
+                                        <button type="submit" class="btn btn-glass btn-sm" title="Promote to Admin"
+                                                data-confirm="Promote {{ user.name }} ({{ user.email }}) to Administrator? This grants full system access.">
+                                            <i class="bi bi-shield-plus text-primary"></i>
+                                        </button>
+                                    </form>
+                                    {% endif %}
+
+                                    {% if user.role == 'admin' and user.id != current_user.id %}
+                                    <div class="btn-group d-inline">
+                                        <button type="button" class="btn btn-glass btn-sm dropdown-toggle" data-bs-toggle="dropdown"
+                                                aria-expanded="false" title="Demote Administrator">
+                                            <i class="bi bi-shield-minus text-warning"></i>
+                                        </button>
+                                        <ul class="dropdown-menu dropdown-menu-end">
+                                            <li>
+                                                <form method="POST" action="{{ url_for('admin.demote_admin', user_id=user.id) }}">
+                                                    <input type="hidden" name="csrf_token" value="{{ role_csrf_token }}">
+                                                    <input type="hidden" name="target_role" value="teacher">
+                                                    <button type="submit" class="dropdown-item"
+                                                            data-confirm="Demote {{ user.name }} from Admin to Teacher?">
+                                                        Demote to Teacher
+                                                    </button>
+                                                </form>
+                                            </li>
+                                            <li>
+                                                <form method="POST" action="{{ url_for('admin.demote_admin', user_id=user.id) }}">
+                                                    <input type="hidden" name="csrf_token" value="{{ role_csrf_token }}">
+                                                    <input type="hidden" name="target_role" value="student">
+                                                    <button type="submit" class="dropdown-item"
+                                                            data-confirm="Demote {{ user.name }} from Admin to Student?">
+                                                        Demote to Student
+                                                    </button>
+                                                </form>
+                                            </li>
+                                        </ul>
+                                    </div>
+                                    {% endif %}
+
                                     <form method="POST" action="{{ url_for('admin.send_user_password_reset', user_id=user.id) }}" class="d-inline">
                                         <button type="submit" class="btn btn-glass btn-sm" title="Send password reset link"
                                                 data-confirm="Send a password reset link to {{ user.email }}?">
