@@ -74,7 +74,15 @@ class Config:
     DATABASE_URL = os.environ.get('DATABASE_URL')
     SQLALCHEMY_TRACK_MODIFICATIONS = False
 
-    # Email Delivery Configuration (SMTP primary, Resend HTTPS API fallback)
+    # Explicit Email Provider Selection ('brevo', 'smtp', 'resend'; empty uses EMAIL_TRANSPORT_ORDER)
+    EMAIL_PROVIDER = os.environ.get('EMAIL_PROVIDER', '').strip().lower()
+
+    # Brevo Transactional Email API Configuration (HTTPS - recommended for Render)
+    BREVO_API_KEY = os.environ.get('BREVO_API_KEY', '').strip()
+    EMAIL_FROM_NAME = os.environ.get('EMAIL_FROM_NAME', 'SmartLearn').strip().strip('\'"') or 'SmartLearn'
+    BREVO_TIMEOUT = int(os.environ.get('BREVO_TIMEOUT', 15))
+
+    # Email Delivery Configuration (legacy transport order fallback when EMAIL_PROVIDER is unset)
     EMAIL_TRANSPORT_ORDER = os.environ.get('EMAIL_TRANSPORT_ORDER', 'smtp,resend').strip()
     RESEND_API_KEY = os.environ.get('RESEND_API_KEY', '').strip()
     EMAIL_FROM = (

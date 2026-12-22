@@ -18,10 +18,103 @@ from email.utils import parseaddr
 from flask import current_app
 
 
+BREVO_API_URL = "https://api.brevo.com/v3/smtp/email"
+
+
 def _extract_sender_email(from_header):
     """Extract bare email address from 'Name <addr@example.com>' or 'addr@example.com'."""
     _, addr = parseaddr(from_header or '')
     return addr.strip() or (from_header or '').strip()
+
+
+def _is_valid_email_address(addr):
+    if not addr or '@' not in addr or any(ch.isspace() for ch in addr):
+        return False
+    local, _, domain = addr.partition('@')
+    return bool(local and domain and '.' in domain)
+
+
+def _send_via_brevo(
+    api_key,
+    sender_email,
+    sender_name,
+    to_email,
+    subject,
+    body_html,
+    body_text=None,
+    timeout=15,
+):
+    """
+    Send an email via the Brevo Transactional Email REST API over HTTPS.
+    Never logs API keys, authorization headers, OTPs, reset tokens, or email bodies.
+    """
+    if not api_key:
+        return False, "Brevo API key is not configured."
+
+    clean_sender = _extract_sender_email(sender_email)
+    if not _is_valid_email_address(clean_sender) or 'onboarding@resend.dev' in clean_sender.lower():
+        return False, "Brevo sender email (EMAIL_FROM) is missing or invalid."
+
+    clean_name = (sender_name or 'SmartLearn').strip().strip('\'"') or 'SmartLearn'
+    recipients = [to_email] if isinstance(to_email, str) else list(to_email)
+    recipients = [r.strip() for r in recipients if r and r.strip()]
+    if not recipients:
+        return False, "No valid recipient email address provided."
+
+    payload = {
+        "sender": {
+            "email": clean_sender,
+            "name": clean_name,
+        },
+        "to": [{"email": addr} for addr in recipients],
+        "subject": subject,
+        "htmlContent": body_html,
+        "textContent": body_text or "Please view this email in an HTML-compatible client.",
+    }
+
+    data = json.dumps(payload).encode("utf-8")
+    req = urllib.request.Request(
+        BREVO_API_URL,
+        data=data,
+        headers={
+            "api-key": api_key,
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+            "User-Agent": "SmartLearn/1.0",
+        },
+        method="POST",
+    )
+
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as response:
+            res_body = response.read().decode("utf-8")
+            res_data = json.loads(res_body) if res_body else {}
+            message_id = res_data.get("messageId", "ok")
+            current_app.logger.info("[Brevo] Email accepted for %s (ID: %s)", ",".join(recipients), message_id)
+            return True, f"Email sent via Brevo (ID: {message_id})"
+    except urllib.error.HTTPError as e:
+        safe_reason = f"HTTP {e.code}"
+        try:
+            err_body = e.read().decode("utf-8")
+            err_json = json.loads(err_body)
+            detail = err_json.get("message") or err_json.get("code")
+            if detail and api_key not in str(detail):
+                safe_reason = f"{detail} (HTTP {e.code})"
+        except Exception:
+            pass
+        current_app.logger.error("[Brevo Error] Rejected email to %s: HTTP %s", ",".join(recipients), e.code)
+        return False, f"Brevo API rejected request: {safe_reason}"
+    except TimeoutError:
+        current_app.logger.error("[Brevo Error] Request timed out delivering to %s", ",".join(recipients))
+        return False, "Brevo API request timed out."
+    except (urllib.error.URLError, OSError) as e:
+        err_name = type(e).__name__
+        current_app.logger.error("[Brevo Error] Network error (%s) delivering to %s", err_name, ",".join(recipients))
+        return False, f"Brevo delivery failed ({err_name})."
+    except Exception as e:
+        err_name = type(e).__name__
+        current_app.logger.error("[Brevo Error] Unexpected error (%s) delivering to %s", err_name, ",".join(recipients))
+        return False, f"Brevo delivery failed ({err_name})."
 
 
 def _send_via_smtp(
@@ -151,15 +244,17 @@ def _send_via_resend(api_key, from_email, to_email, subject, body_html, body_tex
 
 def _get_transport_order():
     raw = (current_app.config.get('EMAIL_TRANSPORT_ORDER') or 'smtp,resend').lower()
-    order = [item.strip() for item in raw.split(',') if item.strip() in ('smtp', 'resend')]
+    order = [item.strip() for item in raw.split(',') if item.strip() in ('brevo', 'smtp', 'resend')]
     return order or ['smtp', 'resend']
 
 
 def send_email(to_email, subject, body_html, body_text=None):
     """
-    Send an email using the configured transport order (default: SMTP primary -> Resend HTTPS fallback).
-    Simulates delivery safely in TESTING or local debug mode when no provider is configured.
-    Never logs raw email bodies, OTPs, reset tokens, or credentials.
+    Send an email using the explicitly configured provider (`EMAIL_PROVIDER`:
+    'brevo', 'smtp', or 'resend'). When `EMAIL_PROVIDER` is unset, falls back to
+    `EMAIL_TRANSPORT_ORDER` for backward compatibility.
+    No silent fallback to SMTP occurs when `EMAIL_PROVIDER=brevo`.
+    Never logs API keys, authorization headers, passwords, OTPs, tokens, or bodies.
 
     Returns:
         tuple (success: bool, message: str)
@@ -168,12 +263,48 @@ def send_email(to_email, subject, body_html, body_text=None):
     if current_app.config.get('TESTING'):
         return True, "Simulated email dispatch (test mode)"
 
+    explicit_provider = (current_app.config.get('EMAIL_PROVIDER') or '').strip().lower()
+    brevo_api_key = (current_app.config.get('BREVO_API_KEY') or '').strip()
+    brevo_timeout = int(current_app.config.get('BREVO_TIMEOUT', 15))
+    sender_name = (current_app.config.get('EMAIL_FROM_NAME') or 'SmartLearn').strip().strip('\'"') or 'SmartLearn'
+    configured_email_from = (current_app.config.get('EMAIL_FROM') or '').strip().strip('\'"')
+
     from_email = (
-        current_app.config.get('EMAIL_FROM')
+        configured_email_from
         or current_app.config.get('RESEND_FROM_EMAIL')
         or current_app.config.get('MAIL_DEFAULT_SENDER')
         or 'SmartLearn <onboarding@resend.dev>'
     ).strip('\'"') or 'SmartLearn <onboarding@resend.dev>'
+
+    # Explicit single-provider mode (no silent cross-provider fallback)
+    if explicit_provider:
+        if explicit_provider == 'brevo':
+            if not brevo_api_key:
+                current_app.logger.error("[Brevo Error] BREVO_API_KEY is not configured.")
+                return False, "Email delivery failed: BREVO_API_KEY is not configured."
+            sender_email = _extract_sender_email(configured_email_from)
+            if not _is_valid_email_address(sender_email) or 'onboarding@resend.dev' in sender_email.lower():
+                current_app.logger.error("[Brevo Error] EMAIL_FROM is missing or invalid.")
+                return False, "Email delivery failed: EMAIL_FROM is missing or invalid."
+            return _send_via_brevo(
+                api_key=brevo_api_key,
+                sender_email=sender_email,
+                sender_name=sender_name,
+                to_email=to_email,
+                subject=subject,
+                body_html=body_html,
+                body_text=body_text,
+                timeout=brevo_timeout,
+            )
+        elif explicit_provider == 'smtp':
+            transport_order = ['smtp']
+        elif explicit_provider == 'resend':
+            transport_order = ['resend']
+        else:
+            current_app.logger.error("[Email Error] Unsupported EMAIL_PROVIDER: %s", explicit_provider)
+            return False, f"Email delivery failed: unsupported EMAIL_PROVIDER '{explicit_provider}'."
+    else:
+        transport_order = _get_transport_order()
 
     smtp_host = (current_app.config.get('SMTP_HOST') or current_app.config.get('MAIL_SERVER') or '').strip()
     smtp_port = int(current_app.config.get('SMTP_PORT') or current_app.config.get('MAIL_PORT') or 587)
@@ -187,12 +318,27 @@ def send_email(to_email, subject, body_html, body_text=None):
     api_key = (current_app.config.get('RESEND_API_KEY') or '').strip()
     resend_ready = bool(api_key)
 
-    transport_order = _get_transport_order()
     errors = []
     attempted_any = False
 
     for idx, transport in enumerate(transport_order):
-        if transport == 'smtp' and smtp_ready:
+        if transport == 'brevo' and brevo_api_key:
+            attempted_any = True
+            ok, msg = _send_via_brevo(
+                api_key=brevo_api_key,
+                sender_email=_extract_sender_email(configured_email_from),
+                sender_name=sender_name,
+                to_email=to_email,
+                subject=subject,
+                body_html=body_html,
+                body_text=body_text,
+                timeout=brevo_timeout,
+            )
+            if ok:
+                return True, msg
+            errors.append(msg)
+
+        elif transport == 'smtp' and smtp_ready:
             attempted_any = True
             ok, msg = _send_via_smtp(
                 host=smtp_host,
