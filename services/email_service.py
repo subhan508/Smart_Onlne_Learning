@@ -10,6 +10,7 @@ import html as html_lib
 import json
 import os
 import smtplib
+import ssl
 import urllib.error
 import urllib.request
 from email.message import EmailMessage
@@ -54,13 +55,15 @@ def _send_via_smtp(
 
     server = None
     try:
+        tls_context = ssl.create_default_context()
         if use_ssl:
-            server = smtplib.SMTP_SSL(host, int(port), timeout=timeout)
+            server = smtplib.SMTP_SSL(host, int(port), timeout=timeout, context=tls_context)
+            server.ehlo()
         else:
             server = smtplib.SMTP(host, int(port), timeout=timeout)
             server.ehlo()
             if use_tls:
-                server.starttls()
+                server.starttls(context=tls_context)
                 server.ehlo()
 
         server.login(username, password)
@@ -70,7 +73,10 @@ def _send_via_smtp(
     except smtplib.SMTPAuthenticationError:
         current_app.logger.error("[SMTP Error] Authentication failed for SMTP server %s:%s", host, port)
         return False, "SMTP authentication failed. Check mail server credentials."
-    except (smtplib.SMTPException, OSError, TimeoutError) as err:
+    except TimeoutError:
+        current_app.logger.error("[SMTP Error] Connection timed out delivering to %s via %s:%s", to_email, host, port)
+        return False, "SMTP connection timed out."
+    except (smtplib.SMTPException, OSError) as err:
         err_name = type(err).__name__
         current_app.logger.error("[SMTP Error] %s delivering to %s via %s:%s", err_name, to_email, host, port)
         return False, f"SMTP delivery failed ({err_name})."
@@ -181,10 +187,11 @@ def send_email(to_email, subject, body_html, body_text=None):
     api_key = (current_app.config.get('RESEND_API_KEY') or '').strip()
     resend_ready = bool(api_key)
 
+    transport_order = _get_transport_order()
     errors = []
     attempted_any = False
 
-    for transport in _get_transport_order():
+    for idx, transport in enumerate(transport_order):
         if transport == 'smtp' and smtp_ready:
             attempted_any = True
             ok, msg = _send_via_smtp(
@@ -204,7 +211,9 @@ def send_email(to_email, subject, body_html, body_text=None):
             if ok:
                 return True, msg
             errors.append(msg)
-            current_app.logger.warning("[Email Fallback] SMTP failed; checking fallback transport.")
+            has_fallback = any(t == 'resend' and resend_ready for t in transport_order[idx + 1:])
+            if has_fallback:
+                current_app.logger.warning("[Email Fallback] SMTP failed; attempting Resend HTTPS fallback.")
 
         elif transport == 'resend' and resend_ready:
             attempted_any = True
@@ -237,10 +246,16 @@ def send_email(to_email, subject, body_html, body_text=None):
         or not current_app.debug
     )
     if is_cloud_or_prod:
-        err = (
-            "Email delivery failed: SMTP credentials and RESEND_API_KEY is not configured. "
-            "Please configure SMTP or RESEND_API_KEY in the Render Dashboard."
-        )
+        if transport_order == ['smtp']:
+            err = (
+                "Email delivery failed: SMTP credentials are not configured. "
+                "Set SMTP_HOST, SMTP_USERNAME, and SMTP_PASSWORD in the Render Dashboard."
+            )
+        else:
+            err = (
+                "Email delivery failed: SMTP credentials and RESEND_API_KEY is not configured. "
+                "Please configure SMTP or RESEND_API_KEY in the Render Dashboard."
+            )
         current_app.logger.error("[Email Error] No outbound email transport configured in production.")
         return False, err
 

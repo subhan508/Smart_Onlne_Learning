@@ -379,9 +379,13 @@ class TestResendEmailService:
             app.config['EMAIL_FROM'] = 'SmartLearn <noreply@domain.com>'
 
             with patch('services.email_service._send_via_resend', return_value=(True, "Sent via Resend")) as mock_send:
+                app.config['EMAIL_TRANSPORT_ORDER'] = 'smtp,resend'
                 app.config['SMTP_HOST'] = ''
                 app.config['SMTP_USERNAME'] = ''
                 app.config['SMTP_PASSWORD'] = ''
+                app.config['MAIL_SERVER'] = ''
+                app.config['MAIL_USERNAME'] = ''
+                app.config['MAIL_PASSWORD'] = ''
                 success, msg = send_email("user@test.com", "Subject", "<p>Hello</p>")
                 assert success is True
                 mock_send.assert_called_once_with(
@@ -398,10 +402,14 @@ class TestResendEmailService:
 
         with app.app_context():
             app.config['TESTING'] = False
+            app.config['EMAIL_TRANSPORT_ORDER'] = 'smtp,resend'
             app.config['RESEND_API_KEY'] = ''
             app.config['SMTP_HOST'] = ''
             app.config['SMTP_USERNAME'] = ''
             app.config['SMTP_PASSWORD'] = ''
+            app.config['MAIL_SERVER'] = ''
+            app.config['MAIL_USERNAME'] = ''
+            app.config['MAIL_PASSWORD'] = ''
             monkeypatch.setenv('RENDER', 'true')
 
             success, msg = send_email("user@test.com", "Subject", "<p>Hello</p>")

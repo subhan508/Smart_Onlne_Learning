@@ -129,6 +129,7 @@ class TestEmailDeliveryAndFallback:
         from services.email_service import send_email
         with app.app_context():
             app.config['TESTING'] = False
+            app.config['EMAIL_TRANSPORT_ORDER'] = 'smtp,resend'
             app.config['SMTP_HOST'] = 'smtp-relay.brevo.com'
             app.config['SMTP_USERNAME'] = 'user@brevo.com'
             app.config['SMTP_PASSWORD'] = 'secret'
@@ -144,6 +145,7 @@ class TestEmailDeliveryAndFallback:
         from services.email_service import send_email
         with app.app_context():
             app.config['TESTING'] = False
+            app.config['EMAIL_TRANSPORT_ORDER'] = 'smtp,resend'
             app.config['SMTP_HOST'] = 'smtp-relay.brevo.com'
             app.config['SMTP_USERNAME'] = 'user@brevo.com'
             app.config['SMTP_PASSWORD'] = 'secret'
