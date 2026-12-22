@@ -4,7 +4,7 @@ Teacher routes — Dashboard, course management, student analytics.
 
 from flask import Blueprint, render_template, request, redirect, url_for, flash
 from flask_login import login_required, current_user
-from database.database import query_db, execute_db
+from database.database import query_db, execute_db, is_postgres
 
 teacher_bp = Blueprint('teacher', __name__)
 
@@ -59,15 +59,18 @@ def dashboard():
 
     # Students needing attention (high confusion/boredom rate)
     at_risk_students = query_db('''
-        SELECT u.id, u.name, u.email,
-               COUNT(CASE WHEN el.emotion IN ('Confused', 'Bored', 'Sad') THEN 1 END) as neg_count,
-               COUNT(*) as total_count
-        FROM emotion_logs el
-        JOIN users u ON el.student_id = u.id
-        JOIN courses c ON el.course_id = c.id
-        WHERE c.teacher_id = ?
-        GROUP BY u.id
-        HAVING neg_count > 0
+        SELECT id, name, email, neg_count, total_count
+        FROM (
+            SELECT u.id, u.name, u.email,
+                   COUNT(CASE WHEN el.emotion IN ('Confused', 'Bored', 'Sad') THEN 1 END) AS neg_count,
+                   COUNT(*) AS total_count
+            FROM emotion_logs el
+            JOIN users u ON el.student_id = u.id
+            JOIN courses c ON el.course_id = c.id
+            WHERE c.teacher_id = ?
+            GROUP BY u.id, u.name, u.email
+        ) AS student_emotions
+        WHERE neg_count > 0
         ORDER BY (neg_count * 1.0 / total_count) DESC
         LIMIT 10
     ''', [teacher_id])
@@ -87,31 +90,34 @@ def dashboard():
         LIMIT 10
     ''', [teacher_id])
 
+    # Dialect-safe string aggregation (PostgreSQL lacks SQLite's GROUP_CONCAT)
+    title_agg = "STRING_AGG(c.title, ', ')" if is_postgres() else "GROUP_CONCAT(c.title, ', ')"
+
     # All enrolled students across teacher's courses (with their course names)
-    enrolled_students = query_db('''
+    enrolled_students = query_db(f'''
         SELECT u.id, u.name, u.email, u.created_at,
-               GROUP_CONCAT(c.title, ', ') as course_names,
-               COUNT(DISTINCT e.course_id) as course_count,
+               {title_agg} AS course_names,
+               COUNT(DISTINCT e.course_id) AS course_count,
                (SELECT COUNT(*) FROM emotion_logs el
                 JOIN courses c2 ON el.course_id = c2.id
-                WHERE el.student_id = u.id AND c2.teacher_id = ?) as emotion_count
+                WHERE el.student_id = u.id AND c2.teacher_id = ?) AS emotion_count
         FROM users u
         JOIN enrollments e ON u.id = e.student_id
         JOIN courses c ON e.course_id = c.id
         WHERE c.teacher_id = ? AND u.role = 'student'
-        GROUP BY u.id
+        GROUP BY u.id, u.name, u.email, u.created_at
         ORDER BY u.name
     ''', [teacher_id, teacher_id])
 
     # All registered students on the platform (to allow teachers to see and enroll newly added students)
-    all_students = query_db('''
+    all_students = query_db(f'''
         SELECT u.id, u.name, u.email, u.created_at, u.is_active,
                (SELECT COUNT(*) FROM enrollments e
                 JOIN courses c ON e.course_id = c.id
-                WHERE e.student_id = u.id AND c.teacher_id = ?) as my_course_count,
-               (SELECT GROUP_CONCAT(c.title, ', ') FROM enrollments e
+                WHERE e.student_id = u.id AND c.teacher_id = ?) AS my_course_count,
+               (SELECT {title_agg} FROM enrollments e
                 JOIN courses c ON e.course_id = c.id
-                WHERE e.student_id = u.id AND c.teacher_id = ?) as my_course_names
+                WHERE e.student_id = u.id AND c.teacher_id = ?) AS my_course_names
         FROM users u
         WHERE u.role = 'student'
         ORDER BY u.name ASC
