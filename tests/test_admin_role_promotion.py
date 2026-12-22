@@ -279,3 +279,97 @@ class TestAdminRolePromotionAndDemotion:
             )['cnt']
             assert remaining >= 1
             assert sum(results) <= 1
+
+
+class TestProtectedPrimaryAdmin:
+    def test_other_admin_cannot_demote_deactivate_or_delete_primary_admin(self, role_app):
+        primary_id = _make_user(role_app, 'Primary Senior', 'talhaza58@gmail.com', role='admin')
+        _make_user(role_app, 'Other Admin', 'otheradmin@test.com', role='admin')
+
+        c = role_app.test_client()
+        csrf = _login_and_get_csrf(c, 'otheradmin@test.com')
+
+        # UI displays Primary badge and hides demote/delete controls for protected account
+        page = c.get('/admin/users').data.decode('utf-8')
+        assert 'Primary' in page
+        assert f'/admin/users/{primary_id}/demote-admin' not in page
+        assert f'/admin/users/{primary_id}/delete' not in page
+
+        # Direct POST demote attempts (teacher & student) must be rejected
+        for target_role in ('teacher', 'student'):
+            resp = c.post(
+                f'/admin/users/{primary_id}/demote-admin',
+                data={'csrf_token': csrf, 'target_role': target_role},
+                follow_redirects=True,
+            )
+            assert b'permanently protected' in resp.data
+
+        # Direct POST deactivate & delete attempts must also be rejected
+        deact = c.post(f'/admin/users/{primary_id}/toggle', follow_redirects=True)
+        assert b'permanently protected' in deact.data
+        dele = c.post(f'/admin/users/{primary_id}/delete', follow_redirects=True)
+        assert b'permanently protected' in dele.data
+
+        with role_app.app_context():
+            u = query_db('SELECT role, is_active, status, session_version FROM users WHERE id = ?', [primary_id], one=True)
+            assert u['role'] == 'admin'
+            assert u['is_active'] == 1
+            assert u['status'] == 'approved'
+            assert u['session_version'] == 0
+            blocked_logs = query_db("SELECT * FROM audit_logs WHERE action = 'admin_protected_action_blocked'")
+            assert len(blocked_logs) == 4
+
+    def test_primary_admin_cannot_self_demote(self, role_app):
+        primary_id = _make_user(role_app, 'Primary Senior', 'talhaza58@gmail.com', role='admin')
+        _make_user(role_app, 'Other Admin', 'second@test.com', role='admin')
+
+        c = role_app.test_client()
+        csrf = _login_and_get_csrf(c, 'talhaza58@gmail.com')
+
+        resp = c.post(
+            f'/admin/users/{primary_id}/demote-admin',
+            data={'csrf_token': csrf, 'target_role': 'teacher'},
+            follow_redirects=True,
+        )
+        assert b'permanently protected' in resp.data
+
+        with role_app.app_context():
+            u = query_db('SELECT role, session_version FROM users WHERE id = ?', [primary_id], one=True)
+            assert u['role'] == 'admin'
+            assert u['session_version'] == 0
+            assert query_db("SELECT COUNT(*) as cnt FROM audit_logs WHERE action = 'admin_protected_action_blocked'", one=True)['cnt'] == 1
+
+    def test_primary_admin_protection_is_case_insensitive(self, role_app):
+        primary_id = _make_user(role_app, 'Primary Senior', 'TALHAZA58@GMAIL.COM', role='admin')
+        _make_user(role_app, 'Other Admin', 'other2@test.com', role='admin')
+
+        c = role_app.test_client()
+        csrf = _login_and_get_csrf(c, 'other2@test.com')
+
+        resp = c.post(
+            f'/admin/users/{primary_id}/demote-admin',
+            data={'csrf_token': csrf, 'target_role': 'student'},
+            follow_redirects=True,
+        )
+        assert b'permanently protected' in resp.data
+
+        with role_app.app_context():
+            assert query_db('SELECT role FROM users WHERE id = ?', [primary_id], one=True)['role'] == 'admin'
+
+    def test_other_admins_can_still_be_demoted_while_primary_is_protected(self, role_app):
+        _make_user(role_app, 'Primary Senior', 'talhaza58@gmail.com', role='admin')
+        other_id = _make_user(role_app, 'Other Admin', 'tempadmin@test.com', role='admin')
+
+        c = role_app.test_client()
+        csrf = _login_and_get_csrf(c, 'talhaza58@gmail.com')
+
+        resp = c.post(
+            f'/admin/users/{other_id}/demote-admin',
+            data={'csrf_token': csrf, 'target_role': 'teacher'},
+            follow_redirects=True,
+        )
+        assert b'Demoted' in resp.data
+
+        with role_app.app_context():
+            assert query_db('SELECT role FROM users WHERE id = ?', [other_id], one=True)['role'] == 'teacher'
+            assert query_db("SELECT role FROM users WHERE email = 'talhaza58@gmail.com'", one=True)['role'] == 'admin'

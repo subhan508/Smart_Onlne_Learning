@@ -27,6 +27,12 @@ admin_bp = Blueprint('admin', __name__)
 
 
 PG_ADMIN_ROLE_LOCK_ID = 7391845202
+PROTECTED_PRIMARY_ADMIN_EMAIL = 'talhaza58@gmail.com'
+
+
+def is_protected_primary_admin(email):
+    """Return True if the given email belongs to the permanently protected primary administrator."""
+    return bool(email and str(email).strip().lower() == PROTECTED_PRIMARY_ADMIN_EMAIL)
 
 
 def _get_role_csrf_token():
@@ -177,6 +183,7 @@ def manage_users():
         search=search,
         pending_teachers_count=pending_teachers_count,
         role_csrf_token=_get_role_csrf_token(),
+        protected_primary_admin_email=PROTECTED_PRIMARY_ADMIN_EMAIL,
     )
 
 
@@ -261,10 +268,6 @@ def demote_admin(user_id):
         flash('Invalid target role. Administrators can only be demoted to student or teacher.', 'danger')
         return redirect(url_for('admin.manage_users'))
 
-    if user_id == current_user.id:
-        flash('You cannot demote your own administrator account.', 'warning')
-        return redirect(url_for('admin.manage_users'))
-
     db = get_db()
     select_user_sql = 'SELECT * FROM users WHERE id = ? FOR UPDATE' if is_postgres() else 'SELECT * FROM users WHERE id = ?'
     committed = False
@@ -277,6 +280,23 @@ def demote_admin(user_id):
         if not user:
             db.rollback()
             flash('User not found.', 'danger')
+            return redirect(url_for('admin.manage_users'))
+
+        if is_protected_primary_admin(user['email']):
+            db.rollback()
+            log_auth_event(
+                'admin_protected_action_blocked',
+                user_id=current_user.id,
+                target_type='user',
+                target_id=user_id,
+                details=f"action=demote_admin;attempted_role={target_role};target_email={user['email']}",
+            )
+            flash('The primary administrator account is permanently protected and cannot be demoted.', 'danger')
+            return redirect(url_for('admin.manage_users'))
+
+        if user_id == current_user.id:
+            db.rollback()
+            flash('You cannot demote your own administrator account.', 'warning')
             return redirect(url_for('admin.manage_users'))
 
         if user['role'] != 'admin':
@@ -331,6 +351,17 @@ def toggle_user(user_id):
         flash('You cannot deactivate your own account.', 'warning')
         return redirect(url_for('admin.manage_users'))
 
+    if is_protected_primary_admin(user['email']) and user['is_active']:
+        log_auth_event(
+            'admin_protected_action_blocked',
+            user_id=current_user.id,
+            target_type='user',
+            target_id=user_id,
+            details=f"action=deactivate;target_email={user['email']}",
+        )
+        flash('The primary administrator account is permanently protected and cannot be deactivated.', 'danger')
+        return redirect(url_for('admin.manage_users'))
+
     if user['is_active'] and user['role'] == 'admin' and _count_active_admins() <= 1:
         flash('Cannot deactivate the last active administrator account.', 'danger')
         return redirect(url_for('admin.manage_users'))
@@ -367,6 +398,17 @@ def delete_user(user_id):
 
     if user['id'] == current_user.id:
         flash('You cannot delete your own account.', 'warning')
+        return redirect(url_for('admin.manage_users'))
+
+    if is_protected_primary_admin(user['email']):
+        log_auth_event(
+            'admin_protected_action_blocked',
+            user_id=current_user.id,
+            target_type='user',
+            target_id=user_id,
+            details=f"action=delete;target_email={user['email']}",
+        )
+        flash('The primary administrator account is permanently protected and cannot be deleted.', 'danger')
         return redirect(url_for('admin.manage_users'))
 
     if user['role'] == 'admin' and user['is_active'] and _count_active_admins() <= 1:

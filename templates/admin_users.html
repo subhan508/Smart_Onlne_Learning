@@ -95,7 +95,14 @@
                                 <div class="fw-semibold">{{ user.name }}</div>
                                 <div class="text-muted small">{{ user.email }}</div>
                             </td>
-                            <td><span class="role-badge">{{ user.role }}</span></td>
+                            <td>
+                                <span class="role-badge">{{ user.role }}</span>
+                                {% if protected_primary_admin_email is defined and (user.email | lower) == protected_primary_admin_email %}
+                                    <span class="badge bg-primary bg-opacity-25 text-light ms-1" title="Protected Primary Administrator">
+                                        <i class="bi bi-shield-lock-fill me-1"></i>Primary
+                                    </span>
+                                {% endif %}
+                            </td>
                             <td>
                                 {% if user.email_verified %}
                                     <span class="badge bg-success bg-opacity-25 text-success"><i class="bi bi-patch-check-fill me-1"></i>Verified</span>
@@ -163,7 +170,8 @@
                                     </form>
                                     {% endif %}
 
-                                    {% if user.role == 'admin' and user.id != current_user.id %}
+                                    {% set is_protected_primary = (protected_primary_admin_email is defined and (user.email | lower) == protected_primary_admin_email) %}
+                                    {% if user.role == 'admin' and user.id != current_user.id and not is_protected_primary %}
                                     <div class="btn-group d-inline">
                                         <button type="button" class="btn btn-glass btn-sm dropdown-toggle" data-bs-toggle="dropdown"
                                                 aria-expanded="false" title="Demote Administrator">
@@ -201,6 +209,7 @@
                                         </button>
                                     </form>
 
+                                    {% if not is_protected_primary %}
                                     <form method="POST" action="{{ url_for('admin.toggle_user', user_id=user.id) }}" class="d-inline">
                                         <button type="submit" class="btn btn-glass btn-sm"
                                                 title="{% if user.is_active %}Deactivate{% else %}Activate{% endif %}">
@@ -218,6 +227,7 @@
                                             <i class="bi bi-trash text-danger"></i>
                                         </button>
                                     </form>
+                                    {% endif %}
                                 </div>
                             </td>
                         </tr>
